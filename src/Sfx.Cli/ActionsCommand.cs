@@ -111,7 +111,6 @@ internal static class ActionsCommand
         new("ID", a => a.Id),
         new("TITLE", a => a.Title),
         new("RISK", a => a.Risk),
-        new("CONFIRM", a => a.ConfirmText),
         new("ARGS", Arguments),
         new("WARNING", a => a.Warning, Wide: true),
     ];

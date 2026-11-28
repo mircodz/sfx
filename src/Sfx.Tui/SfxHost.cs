@@ -154,7 +154,7 @@ public static class SfxHost
         {
             return Task.FromResult(Scripting.Fail(
                 options.Arguments,
-                "--power is for the UIs; scripting commands offer every action and ask for --confirm on the risky ones.",
+                "--power is for the UIs; scripting commands offer every action and ask before changing anything (--yes in scripts).",
                 console.Error));
         }
 

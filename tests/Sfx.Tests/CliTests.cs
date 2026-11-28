@@ -498,7 +498,7 @@ public sealed class CliTests : IDisposable
         Assert.Equal("_Node_0", (string?)stop["confirmText"]);
         Assert.False((bool)actions.Single(a => (string?)a!["id"] == "node.deactivate")!["power"]!);
 
-        Assert.Equal("ID   TITLE   RISK   CONFIRM   ARGS\n", readOnly.Out);
+        Assert.Equal("ID   TITLE   RISK   ARGS\n", readOnly.Out);
         Assert.Equal("This context is read-only; it offers no actions.\n", readOnly.Error);
     }
 
@@ -713,7 +713,7 @@ public sealed class CliTests : IDisposable
         Assert.Equal(2, code);
         Assert.False(loaded);
         Assert.Equal(
-            "sfx: --power is for the UIs; scripting commands offer every action and ask for --confirm on the risky ones.\n",
+            "sfx: --power is for the UIs; scripting commands offer every action and ask before changing anything (--yes in scripts).\n",
             error.ToString().ReplaceLineEndings("\n"));
     }
 
