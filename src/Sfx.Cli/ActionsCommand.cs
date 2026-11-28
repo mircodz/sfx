@@ -10,7 +10,7 @@ internal static class ActionsCommand
         usage: sfx actions <entity> [-o table|wide|json]
 
         The actions available on the entity in this context, and the arguments each takes (key=value). Runs nothing.
-        --readonly offers none; the riskiest need --power (or a context saved with it).
+        A read-only context offers none. In JSON, "power" marks the riskiest, which the UIs keep behind power mode.
         <entity>: cluster, node/<name>, an application or service, partition/<id>, replica/<partition id>/<id>,
         type/<name>@<version> or store:/<path>.
 
@@ -45,24 +45,8 @@ internal static class ActionsCommand
             {
                 console.Error.WriteLine("This context is read-only; it offers no actions.");
             }
-            else if (!s.Power && WebActions.HasPowerActions(KindOf(entity)))
-            {
-                console.Error.WriteLine("The riskiest actions need --power.");
-            }
         };
     }
-
-    private static string KindOf(Entity entity) => entity switch
-    {
-        Entity.Cluster => "cluster",
-        Entity.Node => "node",
-        Entity.Application => "application",
-        Entity.Service => "service",
-        Entity.Partition => "partition",
-        Entity.Replica => "replica",
-        Entity.AppType => "type",
-        _ => "store",
-    };
 
     internal static async Task<IReadOnlyList<ActionDto>> ActionsAsync(UiSession s, Entity entity, CancellationToken ct)
     {
@@ -127,7 +111,6 @@ internal static class ActionsCommand
         new("ID", a => a.Id),
         new("TITLE", a => a.Title),
         new("RISK", a => a.Risk),
-        new("POWER", a => WebActions.NeedsPower(a.Id) ? "yes" : "no"),
         new("CONFIRM", a => a.ConfirmText),
         new("ARGS", Arguments),
         new("WARNING", a => a.Warning, Wide: true),

@@ -150,6 +150,14 @@ public static class SfxHost
         CliConsole console,
         CancellationToken cancellationToken)
     {
+        if (options.Power)
+        {
+            return Task.FromResult(Scripting.Fail(
+                options.Arguments,
+                "--power is for the UIs; scripting commands offer every action and ask for --confirm on the risky ones.",
+                console.Error));
+        }
+
         async Task<UiSession> ConnectAsync(CancellationToken ct)
         {
             var store = loadStore();

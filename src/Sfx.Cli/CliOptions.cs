@@ -1,6 +1,6 @@
 namespace Sfx.Cli;
 
-/// <summary>The scripting commands' own options; the host reads the rest (context, auth, <c>--readonly</c>, <c>--power</c>).</summary>
+/// <summary>The scripting commands' own options; the host reads the rest (context, auth, <c>--readonly</c>).</summary>
 /// <param name="Output">What <c>-o</c> asked for; null for the command's default.</param>
 /// <param name="Health">The health states <c>--health</c> keeps, as the UI words (Healthy, Warning, Error, Unknown).</param>
 /// <param name="Endpoint">The cluster to use instead of a saved context; it takes <c>--auth</c> and auth options.</param>

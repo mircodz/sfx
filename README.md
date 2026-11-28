@@ -87,7 +87,7 @@ sfx get services orders -o wide
 sfx get partitions fabric:/orders/Counter -o name
 sfx describe node/_Node_0 -o json
 sfx health fabric:/orders            # why it's unhealthy, down to the events
-sfx actions node/_Node_0 --power     # what can be done to it; runs nothing
+sfx actions node/_Node_0             # what can be done to it; runs nothing
 sfx store du store:/Store
 ```
 

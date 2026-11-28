@@ -107,9 +107,9 @@ public sealed class CliTests : IDisposable
             _ => throw new ServiceFabricException("no such service", FabricErrorCodes.FABRIC_E_SERVICE_DOES_NOT_EXIST, false),
         });
 
-    private UiSession Session(FakeCluster cluster, bool readOnly = false, bool power = false)
+    private UiSession Session(FakeCluster cluster, bool readOnly = false)
     {
-        var context = new ClusterContext("test", "localhost", [], new AuthOptions(), readOnly, power);
+        var context = new ClusterContext("test", "localhost", [], new AuthOptions(), readOnly, false);
         var session = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(cluster.Client));
         var ui = new UiSession(session, new ActionLog(Path.Combine(_scratch, "actions.log")), "0.0.0");
         ui.KnowSystemServices(new SystemServices(EventStore: false, RepairManager: false, FaultAnalysis: true));
@@ -237,6 +237,8 @@ public sealed class CliTests : IDisposable
         var session = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(cluster.Client));
         var store = ContextStore.Load(Path.Combine(_scratch, "config.toml"));
         var host = new UiHost(session, store, new ClusterConnector(BuiltInAuth.Providers), new ActionLog(Path.Combine(_scratch, "actions.log")), "0.0.0");
+        // The CLI offers every action, as the browser does with power on.
+        host.Current.Power = true;
         using var stop = new CancellationTokenSource();
         var server = WebServer.RunAsync(host, new WebOptions(port, OpenBrowser: false, Token: token), _ => { }, stop.Token);
 
@@ -479,24 +481,24 @@ public sealed class CliTests : IDisposable
     public async Task Actions_lists_what_the_context_allows()
     {
         var plain = await Run(Session(Cluster()), "actions", "node/_Node_0");
-        var power = await Run(Session(Cluster(), power: true), "actions", "node/_Node_0", "-o", "json");
+        var json = await Run(Session(Cluster()), "actions", "node/_Node_0", "-o", "json");
         var readOnly = await Run(Session(Cluster(), readOnly: true), "actions", "node/_Node_0");
 
         Assert.Equal(0, plain.Code);
         Assert.StartsWith("ID", plain.Out);
         Assert.Contains("node.deactivate", plain.Out);
-        Assert.DoesNotContain("node.stop", plain.Out);
+        Assert.Contains("node.stop", plain.Out);
         Assert.Contains("intent=", plain.Out);
-        Assert.Equal("The riskiest actions need --power.\n", plain.Error);
+        Assert.Equal("", plain.Error);
 
-        var actions = JsonNode.Parse(power.Out)!.AsArray();
+        var actions = JsonNode.Parse(json.Out)!.AsArray();
         var stop = actions.Single(a => (string?)a!["id"] == "node.stop")!;
         Assert.True((bool)stop["power"]!);
         Assert.Null(stop["signature"]);
         Assert.Equal("_Node_0", (string?)stop["confirmText"]);
         Assert.False((bool)actions.Single(a => (string?)a!["id"] == "node.deactivate")!["power"]!);
 
-        Assert.Equal("ID   TITLE   RISK   POWER   CONFIRM   ARGS\n", readOnly.Out);
+        Assert.Equal("ID   TITLE   RISK   CONFIRM   ARGS\n", readOnly.Out);
         Assert.Equal("This context is read-only; it offers no actions.\n", readOnly.Error);
     }
 
@@ -686,6 +688,32 @@ public sealed class CliTests : IDisposable
         Assert.Equal(2, code);
         Assert.Equal(
             "sfx: No cluster given and no active context. Pass -c <context> or --endpoint <endpoint>, or run 'sfx context add'.\n",
+            error.ToString().ReplaceLineEndings("\n"));
+    }
+
+    [Fact]
+    public async Task Refuses_power_since_commands_name_their_action()
+    {
+        var (cli, rest) = CliOptions.Split(["actions", "node/_Node_0", "--power"]);
+        var loaded = false;
+        using var error = new StringWriter();
+
+        var code = await SfxHost.RunScriptingAsync(
+            CommandLine.Parse(rest, new HashSet<string>()),
+            cli,
+            () =>
+            {
+                loaded = true;
+                return ContextStore.Load(Path.Combine(_scratch, "config.toml"));
+            },
+            new ClusterConnector(BuiltInAuth.Providers),
+            new CliConsole(TextWriter.Null, error, false),
+            default);
+
+        Assert.Equal(2, code);
+        Assert.False(loaded);
+        Assert.Equal(
+            "sfx: --power is for the UIs; scripting commands offer every action and ask for --confirm on the risky ones.\n",
             error.ToString().ReplaceLineEndings("\n"));
     }
 

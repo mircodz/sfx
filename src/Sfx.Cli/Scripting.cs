@@ -79,6 +79,8 @@ public static class Scripting
             {
                 throw new CliFailure($"could not connect: {ClusterConnector.Describe(ex)}", ExitCode.CannotConnect);
             }
+            // Power mode guards the UIs against a stray key; a command names its action, so it offers them all.
+            session.Power = !session.ReadOnly;
             await run(session, ct);
             return ExitCode.Ok;
         }
