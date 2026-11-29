@@ -17,6 +17,7 @@
       <EnvironmentVariable Name="DOTNET_GCHeapHardLimit" Value="0x6000000" />
       <EnvironmentVariable Name="DOTNET_gcConcurrent" Value="0" />
       <EnvironmentVariable Name="DOTNET_GCConserveMemory" Value="7" />
+      <EnvironmentVariable Name="MALLOC_ARENA_MAX" Value="2" />
     </EnvironmentVariables>
   </CodePackage>
   <ConfigPackage Name="Config" Version="1.0.0" />
