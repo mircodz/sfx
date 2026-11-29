@@ -335,7 +335,8 @@ public static class Catalogue
             {
                 var report = UpgradeReport.From(await s.Inspector.GetApplicationUpgradeAsync(t["applicationId"], ct));
                 return Settle.UpgradeSince(report, report.Target == i["version"], started);
-            }),
+            },
+            FollowFor: TimeSpan.FromHours(2)),
 
         new(
             "application.delete",
@@ -379,7 +380,8 @@ public static class Catalogue
             {
                 var report = await UpgradeAsync(s, t, ct);
                 return Settle.RollbackOutcome(report.State, report.FailureReason, report.CurrentDomain);
-            }),
+            },
+            FollowFor: TimeSpan.FromHours(1)),
 
         // Cluster: target name, azureManaged ("true", "false" or "unknown")
 
@@ -415,7 +417,8 @@ public static class Catalogue
                 var matches = (i.Optional("codeVersion") is not { } code || progress.CodeVersion == code)
                     && (i.Optional("configVersion") is not { } config || progress.ConfigVersion == config);
                 return Settle.UpgradeSince(UpgradeReport.From(progress), matches, started);
-            }),
+            },
+            FollowFor: TimeSpan.FromHours(4)),
 
         new(
             "cluster.recover-all",

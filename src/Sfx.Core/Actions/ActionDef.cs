@@ -73,6 +73,7 @@ public delegate Task<(OperationPhase Phase, string Detail)> Probe(CancellationTo
 /// How to tell from the cluster that the change made at the given time has happened; null, or none returned, when it's
 /// done once requested.
 /// </param>
+/// <param name="FollowFor">How long the UIs follow it before it counts as timed out; <see cref="ActionSession.DefaultFollow"/> if not said.</param>
 public sealed record ActionDef(
     string Id,
     string Kind,
@@ -89,8 +90,13 @@ public sealed record ActionDef(
     bool NeedsFaultAnalysis = false,
     Func<ActionSession, Args, Args, CancellationToken, Task<string>>? Prepare = null,
     Func<ActionSession, Args, Args, CancellationToken, Task<Probe?>>? Start = null,
-    Func<ActionSession, Args, Args, DateTime, Probe?>? Follow = null)
+    Func<ActionSession, Args, Args, DateTime, Probe?>? Follow = null,
+    TimeSpan? FollowFor = null)
 {
+    /// <summary>The change as confirmed and logged, asking the cluster where the action must.</summary>
+    public async Task<string> DescribeAsync(ActionSession session, Args target, Args inputs, CancellationToken cancellationToken) =>
+        Prepare is { } prepare ? await prepare(session, target, inputs, cancellationToken) : Describe(target, inputs);
+
     public ActionDto ToDto(IReadOnlyDictionary<string, string> target, string signature)
     {
         var args = new Args(target);

@@ -69,6 +69,31 @@ public sealed class ActionRunnerTests
     }
 
     [Fact]
+    public async Task A_follow_that_runs_out_logs_the_change_as_still_running_not_failed()
+    {
+        var session = Fast(new FakeCluster());
+        Sfx.Core.Actions.Probe probe = _ => Task.FromResult((OperationPhase.Running, "Upgrading."));
+
+        var started = session.Track("application.upgrade", "application/orders", "Upgrade orders", probe, TimeSpan.FromMilliseconds(100));
+        var finished = await session.WhenFinishedAsync(started, Timeout.InfiniteTimeSpan, default);
+
+        Assert.Equal(OperationPhase.TimedOut, finished.Phase);
+        Assert.Equal(["ok", "still running when sfx stopped watching"], session.ReadLog(10).Select(e => e.Outcome));
+    }
+
+    [Fact]
+    public void Upgrades_are_followed_for_longer_than_other_changes()
+    {
+        TimeSpan? For(string id) => Catalogue.Find(id)!.FollowFor;
+
+        Assert.Equal(TimeSpan.FromHours(2), For("application.upgrade"));
+        Assert.Equal(TimeSpan.FromHours(1), For("upgrade.rollback"));
+        Assert.Equal(TimeSpan.FromHours(4), For("cluster.upgrade"));
+        Assert.Null(For("node.deactivate"));
+        Assert.Equal(TimeSpan.FromMinutes(30), ActionSession.DefaultFollow);
+    }
+
+    [Fact]
     public async Task Polling_reports_the_last_detail_on_timeout_and_stops_when_the_caller_cancels()
     {
         var session = Fast(new FakeCluster());

@@ -66,8 +66,13 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
     public ImageStore ImageStore => _imageStore ??= new(Queries.Client);
     public ServiceSettings ServiceSettings => _serviceSettings ??= new(Queries.Client);
 
-    /// <summary>How long a change is followed before it counts as timed out; <c>sfx run --wait</c> sets its own.</summary>
-    public TimeSpan FollowTimeout { get; set; } = TimeSpan.FromMinutes(30);
+    public static readonly TimeSpan DefaultFollow = TimeSpan.FromMinutes(30);
+
+    /// <summary>
+    /// How long every change is followed before it counts as timed out, whatever its action says: <c>sfx run</c> follows
+    /// for as long as it runs. Null: each action's own <see cref="ActionDef.FollowFor"/>.
+    /// </summary>
+    public TimeSpan? FollowTimeout { get; set; }
 
     /// <summary>How often the cluster is asked how far a change got, after a first look at <see cref="FirstPoll"/>.</summary>
     public TimeSpan PollInterval { get; internal set; } = TimeSpan.FromSeconds(3);
@@ -150,14 +155,15 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
     }
 
     /// <summary>Logs a change as requested and lists it: followed in the background, or done when there's nothing to follow.</summary>
-    public Operation Track(string action, string entity, string description, Probe? probe)
+    /// <param name="followFor">How long the action is followed, unless <see cref="FollowTimeout"/> says otherwise.</param>
+    public Operation Track(string action, string entity, string description, Probe? probe, TimeSpan? followFor = null)
     {
         if (probe is null)
         {
             return Open(action, entity, description, OperationPhase.Done, "Requested.");
         }
         var operation = Begin(action, entity, description);
-        var follow = _following[operation.Id] = Task.Run(() => FollowAsync(operation, probe));
+        var follow = _following[operation.Id] = Task.Run(() => FollowAsync(operation, probe, followFor));
         _ = follow.ContinueWith(_ => _following.TryRemove(operation.Id, out var _), TaskScheduler.Default);
         return operation;
     }
@@ -200,14 +206,19 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
         Changed();
         var finished = operation with { Phase = phase, Detail = detail, Finished = DateTime.UtcNow, Progress = null };
         Update(finished.Id, phase, detail, finished.Finished);
-        TryLog(operation.Description, phase == OperationPhase.Done ? "done" : $"failed: {detail}");
+        TryLog(operation.Description, phase switch
+        {
+            OperationPhase.Done => "done",
+            OperationPhase.TimedOut => "still running when sfx stopped watching",
+            _ => $"failed: {detail}",
+        });
         return finished;
     }
 
-    /// <summary>Polls until the change is done, failed or <see cref="FollowTimeout"/> has passed, then finishes the operation.</summary>
-    public async Task<Operation> FollowAsync(Operation operation, Probe probe)
+    /// <summary>Polls until the change is done, failed or <paramref name="followFor"/> has passed, then finishes the operation.</summary>
+    public async Task<Operation> FollowAsync(Operation operation, Probe probe, TimeSpan? followFor = null)
     {
-        var (phase, detail) = await SettleAsync(operation, probe);
+        var (phase, detail) = await SettleAsync(operation, probe, FollowTimeout ?? followFor ?? DefaultFollow);
         return Finish(operation, phase, detail);
     }
 
@@ -243,11 +254,11 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
         return operation;
     }
 
-    private async Task<(OperationPhase, string)> SettleAsync(Operation operation, Probe probe)
+    private async Task<(OperationPhase, string)> SettleAsync(Operation operation, Probe probe, TimeSpan limit)
     {
         // Not tied to any request: the operation outlives the one that started it.
-        var (phase, detail) = await PollAsync(probe, FirstPoll, FollowTimeout, d => Update(operation.Id, OperationPhase.Running, d, finished: null), default);
-        return phase == OperationPhase.TimedOut ? (phase, $"Didn't finish within {Within(FollowTimeout)}; check the cluster.") : (phase, detail);
+        var (phase, detail) = await PollAsync(probe, FirstPoll, limit, d => Update(operation.Id, OperationPhase.Running, d, finished: null), default);
+        return phase == OperationPhase.TimedOut ? (phase, $"Didn't finish within {Within(limit)}; check the cluster.") : (phase, detail);
     }
 
     /// <summary>

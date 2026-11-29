@@ -24,9 +24,9 @@ public sealed class ActionRunner(ActionSession session, CancellationToken stoppi
         // Checked and confirmed: the caller going away mustn't stop the change halfway, unlogged and unfollowed.
         using var run = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         run.CancelAfter(Timeout);
-        var description = await DescribeAsync(action, target, inputs, run.Token);
+        var description = await action.DescribeAsync(session, target, inputs, run.Token);
         var probe = await ChangeAsync(action, description, target, inputs, run.Token);
-        return session.Track(action.Id, Catalogue.EntityOf(action.Kind, target), description, probe);
+        return session.Track(action.Id, Catalogue.EntityOf(action.Kind, target), description, probe, action.FollowFor);
     }
 
     /// <summary>
@@ -42,11 +42,8 @@ public sealed class ActionRunner(ActionSession session, CancellationToken stoppi
         CancellationToken cancellationToken)
     {
         var action = await CheckAsync(id, target, inputs, gate, confirmed, cancellationToken);
-        return await DescribeAsync(action, target, inputs, cancellationToken);
+        return await action.DescribeAsync(session, target, inputs, cancellationToken);
     }
-
-    private async Task<string> DescribeAsync(ActionDef action, Args target, Args inputs, CancellationToken ct) =>
-        action.Prepare is { } prepare ? await prepare(session, target, inputs, ct) : action.Describe(target, inputs);
 
     private async Task<ActionDef> CheckAsync(string id, Args target, Args inputs, Action<ActionDef> gate, Func<string, bool> confirmed, CancellationToken ct)
     {
