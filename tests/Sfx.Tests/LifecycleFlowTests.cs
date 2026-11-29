@@ -378,7 +378,14 @@ public sealed class ApplicationTypeFlowTests : IDisposable
     [Fact]
     public async Task A_package_that_cannot_be_read_is_reported()
     {
-        using var tui = new TuiHarness(new FakeCluster());
+        // Answer what the shell loads on start, so no other error can replace the one checked here.
+        var cluster = new FakeCluster()
+            .Paged<NodeInfo>("GetNodeInfoListAsync")
+            .Paged<ServiceInfo>("GetServiceInfoListAsync")
+            .On("GetClusterVersionAsync", new ClusterVersion("10.1.2"))
+            .On("GetClusterHealthAsync", new ClusterHealth(HealthState.Ok))
+            .On("GetClusterManifestAsync", new ClusterManifest("<ClusterManifest xmlns=\"http://schemas.microsoft.com/2011/01/fabric\" />"));
+        using var tui = new TuiHarness(cluster);
 
         await tui.Ui(() => tui.Shell.Keymap.RunCommand("provision /nowhere/at/all/Voting.sfpkg"));
 
