@@ -120,6 +120,9 @@ public static class Settle
     /// <summary>How long a provisioned type may take to be listed at all before the provisioning counts as lost.</summary>
     public static readonly TimeSpan ListingWait = TimeSpan.FromMinutes(2);
 
+    /// <summary>Something deleted is no longer there.</summary>
+    public static (OperationPhase Phase, string Detail) Gone(bool exists) => exists ? (Running, "Still there.") : (Done, "Gone.");
+
     /// <summary>A new application or service reached <paramref name="ready"/> (Ready, Active).</summary>
     /// <param name="status">Its status now; null while the cluster doesn't list it.</param>
     /// <param name="noun">"application" or "service".</param>

@@ -81,6 +81,27 @@ public sealed class ActionRunnerTests
         Assert.Equal(["ok", "still running when sfx stopped watching"], session.ReadLog(10).Select(e => e.Outcome));
     }
 
+    [Theory]
+    [InlineData("application.delete", "DeleteApplicationAsync", "GetApplicationInfoAsync")]
+    [InlineData("service.delete", "DeleteServiceAsync", "GetServiceInfoAsync")]
+    public async Task A_delete_is_followed_until_the_cluster_no_longer_has_it(string id, string delete, string get)
+    {
+        var looks = 0;
+        object Shop() => get == "GetServiceInfoAsync"
+            ? new StatelessServiceInfo("shop~Web", new ServiceName("fabric:/shop/Web"), "WebType")
+            : new ApplicationInfo("shop", new ApplicationName("fabric:/shop"), "ShopType", "1.0.0");
+        var cluster = new FakeCluster().OnCall(delete).On(get, _ => ++looks < 3 ? Shop() : null);
+        var session = Fast(cluster);
+        var target = new Args(new Dictionary<string, string> { ["applicationId"] = "shop", ["serviceId"] = "shop~Web", ["name"] = "fabric:/shop/Web" });
+
+        var started = await new ActionRunner(session).RunAsync(id, target, new(new Dictionary<string, string>()), _ => { }, _ => true, default);
+        var finished = await session.WhenFinishedAsync(started, Timeout.InfiniteTimeSpan, default);
+
+        Assert.Equal(OperationPhase.Running, started.Phase);
+        Assert.Equal((OperationPhase.Done, "Gone."), (finished.Phase, finished.Detail));
+        Assert.Equal(3, looks);
+    }
+
     [Fact]
     public void Upgrades_are_followed_for_longer_than_other_changes()
     {

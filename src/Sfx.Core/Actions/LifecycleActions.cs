@@ -149,7 +149,8 @@ public static class LifecycleActions
             (s, t, _, ct) => s.ImageStore.DeleteAsync(t["path"], ct),
             "Types already provisioned from it keep working; it can't be provisioned again without uploading it.",
             Applies: t => ImageStore.Normalize(t["path"]).Length > 0 && !ImageStore.IsReserved(t["path"]),
-            ConfirmText: t => t["name"]),
+            ConfirmText: t => t["name"],
+            Follow: (s, t, _, _) => async ct => Settle.Gone(await s.ImageStore.ExistsAsync(t["path"], ct))),
 
         new(
             "store.provision",

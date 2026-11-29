@@ -297,7 +297,8 @@ public static class Catalogue
             Power: true,
             Applies: t => t["applicationId"] != ClusterQueries.SystemApplicationId,
             ConfirmText: t => t["name"],
-            Inputs: _ => [new("force", "Force (skip graceful close)", "flag")]),
+            Inputs: _ => [new("force", "Force (skip graceful close)", "flag")],
+            Follow: (s, t, _, _) => async ct => Settle.Gone(await s.Queries.GetServiceAsync(t["applicationId"], t["serviceId"], ct) is not null)),
 
         // Applications: target applicationId, name, typeName, version
 
@@ -345,7 +346,8 @@ public static class Catalogue
             Power: true,
             Applies: t => t["applicationId"] != ClusterQueries.SystemApplicationId,
             ConfirmText: t => t["name"],
-            Inputs: _ => [new("force", "Force (skip graceful close)", "flag")]),
+            Inputs: _ => [new("force", "Force (skip graceful close)", "flag")],
+            Follow: (s, t, _, _) => async ct => Settle.Gone(await s.Queries.GetApplicationAsync(t["applicationId"], ct) is not null)),
 
         // Upgrades: target kind (cluster or application), applicationId, name, state, nextDomain
 

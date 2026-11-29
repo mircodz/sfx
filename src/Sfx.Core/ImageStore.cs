@@ -137,6 +137,20 @@ public sealed class ImageStore(IServiceFabricClient client)
         return new ImageStoreListing(folder, folders, files);
     }
 
+    /// <summary>Whether a file or folder is at <paramref name="path"/>.</summary>
+    public async Task<bool> ExistsAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await BrowseAsync(Normalize(path), cancellationToken);
+            return true;
+        }
+        catch (SfxException ex) when (ex.Kind == ErrorKind.NotFound)
+        {
+            return false;
+        }
+    }
+
     private async Task<ImageStoreContent?> BrowseAsync(string folder, CancellationToken cancellationToken)
     {
         ImageStoreContent? content;

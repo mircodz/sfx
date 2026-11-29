@@ -5,6 +5,7 @@ using Sfx.Core;
 using Sfx.Core.Actions;
 using Sfx.Web;
 using static Sfx.Tests.CliTests;
+using StoreFile = Microsoft.ServiceFabric.Common.FileInfo;
 
 namespace Sfx.Tests;
 
@@ -223,18 +224,29 @@ public sealed class CliRunTests : IDisposable
         Assert.Single(calls);
     }
 
+    private static readonly ImageStoreContent Logs = new([new StoreFile("1", null, null, @"Logs\x.log")], []);
+
+    /// <summary>The image store, where Logs is gone once deleted.</summary>
+    private static FakeCluster Deletable()
+    {
+        var deleted = false;
+        return Store()
+            .OnCall("DeleteImageStoreContentAsync", _ => deleted = true)
+            .On("GetImageStoreContentAsync", args => (string)args[0]! == "Logs" && !deleted ? Logs : null);
+    }
+
     [Fact]
     public async Task A_destructive_change_has_its_name_typed()
     {
-        var cluster = Store().OnCall("DeleteImageStoreContentAsync");
+        var cluster = Deletable();
 
         var wrong = await Ask(Session(cluster), "logs\n", "run", "store.delete", "store:/Logs");
-        var typed = await Ask(Session(cluster), "Logs\n", "store", "rm", "store:/Logs");
+        var typed = await Ask(Session(cluster), "Logs\n", "run", "store.delete", "store:/Logs", "--wait");
         var yes = await Run(Session(cluster), "store", "rm", "store:/Logs", "--yes");
 
         Assert.Equal(3, wrong.Code);
         Assert.Contains("test: Delete Logs from the image store. Type Logs to confirm: ", wrong.Error);
-        Assert.Equal((0, "Delete Logs from the image store: done. Requested.\n"), (typed.Code, typed.Out));
+        Assert.Equal((0, "Delete Logs from the image store: done. Gone.\n"), (typed.Code, typed.Out));
         Assert.Equal(0, yes.Code);
         Assert.Equal(["Logs", "Logs"], cluster.CallsTo("DeleteImageStoreContentAsync").Select(a => a[0]));
     }
@@ -488,13 +500,11 @@ public sealed class CliRunTests : IDisposable
     [Fact]
     public async Task Store_rm_is_run_store_delete()
     {
-        var cluster = Store().OnCall("DeleteImageStoreContentAsync");
-
-        var result = await Run(Session(cluster), "store", "rm", "Logs", "--yes", "-o", "json");
+        var result = await Run(Session(Deletable()), "store", "rm", "Logs", "--yes", "-o", "json");
 
         Assert.Equal(0, result.Code);
         var json = JsonNode.Parse(result.Out)!;
-        Assert.Equal(("store.delete", "store:/Logs", "done"), ((string?)json["action"], (string?)json["entity"], (string?)json["state"]));
+        Assert.Equal(("store.delete", "store:/Logs", "running"), ((string?)json["action"], (string?)json["entity"], (string?)json["state"]));
     }
 
     [Fact]
