@@ -359,26 +359,55 @@ public sealed class CliRunTests : IDisposable
         Assert.Equal(3, asked);
     }
 
-    private static ApplicationUpgradeProgressInfo Upgrade(UpgradeState state) =>
+    private static readonly DateTime LongAgo = new(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+
+    /// <summary>An upgrade of fabric:/orders to 2.0.0 that started <paramref name="started"/> (default: long ago).</summary>
+    private static ApplicationUpgradeProgressInfo Upgrade(UpgradeState state, DateTime? started = null) =>
         new(
             targetApplicationTypeVersion: "2.0.0",
             upgradeState: state,
             nextUpgradeDomain: "UD1",
-            startTimestampUtc: "2026-01-02T03:04:05Z",
+            startTimestampUtc: (started ?? LongAgo).ToString("o"),
             failureReason: FailureReason.HealthCheck);
 
-    [Fact]
-    public async Task Wait_upgraded_follows_the_upgrade_and_exits_1_when_it_rolled_back()
+    /// <summary>Answers with each report in turn, then the last one.</summary>
+    private static FakeCluster Upgrades(params ApplicationUpgradeProgressInfo[] reports)
     {
-        var states = new Queue<UpgradeState>([UpgradeState.RollingForwardInProgress, UpgradeState.RollingForwardCompleted]);
-        var done = Cluster().On("GetApplicationUpgradeAsync", _ => Upgrade(states.Count > 1 ? states.Dequeue() : states.Peek()));
-        var rolledBack = Cluster().On("GetApplicationUpgradeAsync", Upgrade(UpgradeState.RollingBackCompleted));
+        var left = new Queue<ApplicationUpgradeProgressInfo>(reports);
+        return Cluster().On("GetApplicationUpgradeAsync", _ => left.Count > 1 ? left.Dequeue() : left.Peek());
+    }
+
+    [Fact]
+    public async Task Wait_upgraded_follows_the_upgrade_in_progress_and_exits_1_when_one_just_started_rolled_back()
+    {
+        var done = Upgrades(Upgrade(UpgradeState.RollingForwardInProgress), Upgrade(UpgradeState.RollingForwardCompleted));
+        var rolledBack = Upgrades(Upgrade(UpgradeState.RollingBackCompleted, DateTime.UtcNow));
 
         var completed = await Run(Session(done), "wait", "upgrade/fabric:/orders", "--upgraded");
         var failed = await Run(Session(rolledBack), "wait", "fabric:/orders", "--upgraded");
 
         Assert.Equal((0, "upgrade/fabric:/orders: Upgrade completed.\n"), (completed.Code, completed.Out));
         Assert.Equal((1, "sfx: fabric:/orders: Rolled back: HealthCheck.\n"), (failed.Code, failed.Error));
+    }
+
+    [Fact]
+    public async Task Wait_upgraded_ignores_an_upgrade_that_ended_before_and_waits_for_the_one_starting()
+    {
+        var afterCompleted = Upgrades(
+            Upgrade(UpgradeState.RollingForwardCompleted),
+            Upgrade(UpgradeState.RollingForwardCompleted),
+            Upgrade(UpgradeState.RollingForwardInProgress, DateTime.UtcNow),
+            Upgrade(UpgradeState.RollingForwardCompleted, DateTime.UtcNow));
+        var afterRollback = Upgrades(Upgrade(UpgradeState.RollingBackCompleted), Upgrade(UpgradeState.RollingForwardCompleted, DateTime.UtcNow));
+
+        var completed = await Run(Session(afterCompleted), "wait", "fabric:/orders", "--upgraded");
+        var rolledBack = await Run(Session(afterRollback), "wait", "fabric:/orders", "--upgraded");
+        var none = await Run(Session(Upgrades(Upgrade(UpgradeState.RollingBackCompleted))), "wait", "fabric:/orders", "--upgraded", "--timeout", "1s");
+
+        Assert.Equal((0, "fabric:/orders: Upgrade completed.\n"), (completed.Code, completed.Out));
+        Assert.Equal(4, afterCompleted.CallsTo("GetApplicationUpgradeAsync").Count);
+        Assert.Equal((0, "fabric:/orders: Upgrade completed.\n"), (rolledBack.Code, rolledBack.Out));
+        Assert.Equal((4, "sfx: fabric:/orders: not upgraded after 1s (Waiting for the upgrade to start).\n"), (none.Code, none.Error));
     }
 
     [Fact]

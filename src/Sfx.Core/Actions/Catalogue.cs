@@ -334,7 +334,7 @@ public static class Catalogue
             Follow: (s, t, i, started) => async ct =>
             {
                 var report = UpgradeReport.From(await s.Inspector.GetApplicationUpgradeAsync(t["applicationId"], ct));
-                return Forward(report, report.Target == i["version"], started);
+                return Settle.UpgradeSince(report, report.Target == i["version"], started);
             }),
 
         new(
@@ -414,7 +414,7 @@ public static class Catalogue
                 var progress = await s.Inspector.GetClusterUpgradeAsync(ct);
                 var matches = (i.Optional("codeVersion") is not { } code || progress.CodeVersion == code)
                     && (i.Optional("configVersion") is not { } config || progress.ConfigVersion == config);
-                return Forward(UpgradeReport.From(progress), matches, started);
+                return Settle.UpgradeSince(UpgradeReport.From(progress), matches, started);
             }),
 
         new(
@@ -544,10 +544,4 @@ public static class Catalogue
         target["kind"] == "cluster"
             ? UpgradeReport.From(await s.Inspector.GetClusterUpgradeAsync(ct))
             : UpgradeReport.From(await s.Inspector.GetApplicationUpgradeAsync(target["applicationId"], ct));
-
-    /// <summary>The upgrade started at <paramref name="started"/>, once the cluster reports it (<paramref name="matches"/> the request).</summary>
-    private static (OperationPhase Phase, string Detail) Forward(UpgradeReport report, bool matches, DateTime started) =>
-        matches && Settle.IsThisUpgrade(new UpgradeRow("", "", null, "", report).StartedUtc, started)
-            ? Settle.UpgradeOutcome(report)
-            : (OperationPhase.Running, "Waiting for the upgrade to start.");
 }

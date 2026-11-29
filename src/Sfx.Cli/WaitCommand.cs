@@ -11,6 +11,9 @@ namespace Sfx.Cli;
 /// <summary><c>sfx wait &lt;entity&gt; --healthy|--upgraded|--placed|--gone</c>: asks the cluster until the entity is so. Changes nothing.</summary>
 internal static class WaitCommand
 {
+    /// <summary>How long <c>--upgraded</c> gives an upgrade just asked for to show up before there's none to wait for.</summary>
+    private static readonly TimeSpan StartGrace = TimeSpan.FromMinutes(1);
+
     public const string Help = """
         usage: sfx wait <entity> --healthy | --upgraded | --placed | --gone [--timeout <time>]
 
@@ -18,7 +21,9 @@ internal static class WaitCommand
 
           --healthy           its health is Ok: cluster, node/<name>, an application or service, partition/<id> or replica/...
           --upgraded          the upgrade of the cluster or an application (cluster, <app>, upgrade/...) completed;
-                              exit 1 when it failed or rolled back. Done at once when there's none on record.
+                              exit 1 when it failed or rolled back. It follows the one in progress, or one that started
+                              up to 2 minutes before the wait; an older one that ended doesn't count. When there's none,
+                              it waits a minute for one to start, then exits 0 saying none is in progress.
           --placed            a partition, or every partition of a service, has its target replica (or instance) count ready
           --gone              the entity no longer exists; done at once when it doesn't
           --timeout <time>    how long to wait (default 10m; e.g. 90s, 10m, 2h)
@@ -72,14 +77,25 @@ internal static class WaitCommand
         _ => throw CliFailure.Usage($"Only a service or a partition is placed, and {entity.Name} is neither."),
     };
 
-    /// <summary>Done when it completed or there's none; failed when it failed or rolled back.</summary>
-    private static Probe Upgraded(UiSession s, Entity of) => async ct =>
+    /// <summary>
+    /// Follows an upgrade in progress, or one that started about when the wait did; one that ended before is history, so
+    /// with no other for <see cref="StartGrace"/> there's nothing to wait for. Done when it completed; failed when it
+    /// failed or rolled back.
+    /// </summary>
+    private static Probe Upgraded(UiSession s, Entity of)
     {
-        var report = of is Entity.Application app
-            ? UpgradeReport.From(await s.Inspector.GetApplicationUpgradeAsync(app.Id, ct))
-            : UpgradeReport.From(await s.Inspector.GetClusterUpgradeAsync(ct));
-        return report.State is "" or "Invalid" ? (Done, "No upgrade on record.") : Settle.UpgradeOutcome(report);
-    };
+        var since = DateTime.UtcNow;
+        var following = false;
+        return async ct =>
+        {
+            var report = of is Entity.Application app
+                ? UpgradeReport.From(await s.Inspector.GetApplicationUpgradeAsync(app.Id, ct))
+                : UpgradeReport.From(await s.Inspector.GetClusterUpgradeAsync(ct));
+            following |= report.InProgress;
+            var (phase, detail) = following ? Settle.UpgradeOutcome(report) : Settle.UpgradeSince(report, matches: true, since);
+            return phase == Running && !following && DateTime.UtcNow - since >= StartGrace ? (Done, "No upgrade in progress.") : (phase, detail);
+        };
+    }
 
     /// <summary>Every partition (or <paramref name="partition"/>) is ready with the service's target count.</summary>
     private static Probe Placed(UiSession s, string serviceId, Guid? partition) => async ct =>

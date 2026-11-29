@@ -75,6 +75,12 @@ public static class Settle
     public static bool IsThisUpgrade(DateTime? upgradeStartedUtc, DateTime operationStartedUtc) =>
         upgradeStartedUtc is { } at && at >= operationStartedUtc - ClockSkew;
 
+    /// <summary>The upgrade started at <paramref name="started"/>, once the cluster reports it (<paramref name="matches"/> the request).</summary>
+    public static (OperationPhase Phase, string Detail) UpgradeSince(UpgradeReport report, bool matches, DateTime started) =>
+        matches && IsThisUpgrade(new UpgradeRow("", "", null, "", report).StartedUtc, started)
+            ? UpgradeOutcome(report)
+            : (Running, "Waiting for the upgrade to start.");
+
     /// <summary>An upgrade going forward: done when it completes, failed when it rolls back or fails.</summary>
     public static (OperationPhase Phase, string Detail) UpgradeOutcome(
         string state,
