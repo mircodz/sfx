@@ -75,6 +75,9 @@ public sealed record ImageStoreTypeCopy(string Path, string TypeName, IReadOnlyL
 /// </summary>
 public sealed class ImageStore(IServiceFabricClient client)
 {
+    /// <summary>An upload's name in the operations list and the palette; it isn't a catalogue action.</summary>
+    public const string UploadActionId = "store.upload";
+
     /// <summary>
     /// The cluster's own folders: Store holds the copies of provisioned application types, WindowsFabricStore those
     /// of provisioned Service Fabric versions. sfx doesn't upload to or delete from them.

@@ -304,7 +304,7 @@ internal sealed class Shell
         "go.events" => ["30m", "1h", "6h", "24h", "48h"],
         "refresh" => ["2s", "5s", "10s", "30s", "1m", "off"],
         "group" => Current is { } page ? page.Columns : [],
-        "provision" or Views.UploadActionId => PathCompletion.Complete(typed),
+        "provision" or ImageStore.UploadActionId => PathCompletion.Complete(typed),
         _ => [],
     };
 

@@ -642,7 +642,7 @@ public sealed class WebLifecycleTests : IDisposable
     public void Operations_show_progress_while_it_can_be_counted()
     {
         var session = Session();
-        var operation = session.Begin(ApiImageStore.UploadActionId, "store:/MyAppType_1.2.0", "Upload MyAppType 1.2.0", "Starting the upload.");
+        var operation = session.Begin(ImageStore.UploadActionId, "store:/MyAppType_1.2.0", "Upload MyAppType 1.2.0", "Starting the upload.");
 
         session.Progress(operation, "Uploading 1 of 2 files, 1 of 2 KB", 0.5);
         Assert.Equal((OperationPhase.Running, 0.5), (session.GetOperations().Single().Phase, session.GetOperations().Single().Progress));

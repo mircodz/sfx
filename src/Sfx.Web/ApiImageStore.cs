@@ -55,7 +55,6 @@ public sealed record UploadResultDto(string OperationId, string Message);
 internal static class ApiImageStore
 {
     public const long MaxUpload = 4L * 1024 * 1024 * 1024;
-    public const string UploadActionId = "upload-package";
 
     private static readonly TimeSpan UploadTimeout = TimeSpan.FromHours(6);
 
@@ -191,7 +190,7 @@ internal static class ApiImageStore
             }
 
             var title = $"Upload {package.TypeName} {package.TypeVersion} to {storePath}" + (provision ? " and provision it" : "");
-            var operation = s.Begin(UploadActionId, $"store:/{storePath}", title, "Starting the upload.");
+            var operation = s.Begin(ImageStore.UploadActionId, $"store:/{storePath}", title, "Starting the upload.");
             var (uploading, folder) = (package, temp);
             package = null;
             temp = "";

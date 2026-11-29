@@ -20,8 +20,6 @@ public sealed record StoreEntry(string Path, string Name, bool Folder, long? Siz
 /// </summary>
 public sealed partial class Views
 {
-    public const string UploadActionId = "store.upload";
-
     private static readonly TimeSpan StoreCacheFor = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan SizeBudget = TimeSpan.FromSeconds(1.5);
 
@@ -58,7 +56,7 @@ public sealed partial class Views
             .Acting(StoreEntryActions(folder), host)
             .Offering(
                 [
-                    new AppAction(UploadActionId, "Upload a folder or package from this machine here", (string? local) =>
+                    new AppAction(ImageStore.UploadActionId, "Upload a folder or package from this machine here", (string? local) =>
                     {
                         if (string.IsNullOrWhiteSpace(local))
                         {
