@@ -63,19 +63,23 @@ export function ConfirmAction({ action, onClose }: { action: Action; onClose: ()
                         onChange={(v) => setInputs((s) => ({ ...s, [input.name]: v }))}
                     />
                 ))}
-                {typed && (
-                    <Field
-                        label={
-                            <>
-                                Type <span className="mono">{action.confirmText}</span> to confirm.
-                            </>
-                        }
-                    >
-                        {(id) => <input id={id} data-autofocus value={confirm} onChange={(e) => setConfirm(e.target.value)} spellCheck={false} autoComplete="off" />}
-                    </Field>
-                )}
+                {typed && <TypeToConfirm text={action.confirmText!} value={confirm} onChange={setConfirm} />}
                 {error && <Notice tone="danger">{error}</Notice>}
             </form>
         </Dialog>
+    );
+}
+
+export function TypeToConfirm({ text, value, onChange }: { text: string; value: string; onChange: (value: string) => void }) {
+    return (
+        <Field
+            label={
+                <>
+                    Type <span className="mono">{text}</span> to confirm.
+                </>
+            }
+        >
+            {(id) => <input id={id} data-autofocus autoFocus value={value} onChange={(e) => onChange(e.target.value)} spellCheck={false} autoComplete="off" />}
+        </Field>
     );
 }

@@ -365,13 +365,15 @@ public static class Catalogue
             "upgrade.rollback",
             "upgrade",
             "Roll back",
-            Risk.Confirm,
+            Risk.Destructive,
             (t, _) => $"Roll back the upgrade of {t["name"]}",
             (s, t, _, ct) => t["kind"] == "cluster"
                 ? s.Operations.RollbackClusterUpgradeAsync(ct)
                 : s.Operations.RollbackApplicationUpgradeAsync(t["applicationId"], ct),
             "Domains already upgraded go back to the previous version.",
             Applies: t => t["state"] is nameof(UpgradeState.RollingForwardInProgress) or nameof(UpgradeState.RollingForwardPending),
+            // An application's rollback is a y/n.
+            ConfirmText: t => t["kind"] == "cluster" ? t["context"] : null,
             Follow: (s, t, _, _) => async ct =>
             {
                 var report = await UpgradeAsync(s, t, ct);
@@ -385,7 +387,7 @@ public static class Catalogue
             "cluster.upgrade",
             "cluster",
             "Upgrade",
-            Risk.Confirm,
+            Risk.Destructive,
             (_, i) => ClusterUpgrades.Describe(
                 i.Optional("codeVersion"),
                 i.Optional("configVersion"),
@@ -400,6 +402,7 @@ public static class Catalogue
             "Nodes restart domain by domain on the new version or configuration.",
             // Azure's resource provider owns the upgrades of the clusters it manages.
             Applies: t => t.Optional("azureManaged") == "false",
+            ConfirmText: t => t["name"],
             Inputs: _ =>
             [
                 new("codeVersion", "Code version", "version"),

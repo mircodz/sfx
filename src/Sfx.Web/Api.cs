@@ -165,7 +165,7 @@ internal static class Api
         s.ServiceStatus?.ToString() ?? "",
         Dto.Health(s.HealthState));
 
-    internal static IReadOnlyList<ActionDto> UpgradeActions(UiSession s, UpgradeRow u) => WebActions.For(s, "upgrade", Targets.Upgrade(u));
+    internal static IReadOnlyList<ActionDto> UpgradeActions(UiSession s, UpgradeRow u) => WebActions.For(s, "upgrade", Targets.Upgrade(u, s.Context.Name));
 
     internal static Dictionary<string, string> ServiceTarget(ServiceDto service, string appId, ServiceDescription d) =>
         Targets.Service(service.Id, appId, service.Name, service.Kind, d);

@@ -311,6 +311,22 @@ public sealed class WebLifecycleTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Rolling_back_the_cluster_s_upgrade_needs_the_context_typed_an_application_s_a_yes()
+    {
+        var cluster = new FakeCluster().OnCall("RollbackClusterUpgradeAsync");
+        var session = Session(cluster);
+        ActionDto Rollback(string kind) => Api.UpgradeActions(session, Upgrade("RollingForwardPending", kind: kind)).Single(a => a.Id == "upgrade.rollback");
+
+        var refused = await Assert.ThrowsAsync<SfxException>(() => Run(session, Rollback("cluster")));
+        await Run(session, Rollback("cluster"), confirm: "test");
+
+        Assert.Equal(("destructive", "test"), (Rollback("cluster").Risk, Rollback("cluster").ConfirmText));
+        Assert.Equal(("confirm", null), (Rollback("application").Risk, Rollback("application").ConfirmText));
+        Assert.Equal("Type 'test' to confirm.", refused.Message);
+        Assert.Single(cluster.CallsTo("RollbackClusterUpgradeAsync"));
+    }
+
     private static readonly NodeRow Node = new("_Node_1", "10.0.0.4", "FrontEnd", "Up", HealthState.Ok, "UD1", "fd:/1", false, "10.1", null);
     private static readonly ApplicationRow Shop = new("shop~orders", "fabric:/shop/orders", "OrdersType", "1.0.0", "Ready", HealthState.Ok);
     private static readonly ServiceRow Counter2 = new(

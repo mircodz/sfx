@@ -59,7 +59,7 @@ public enum Risk { Confirm, Destructive }
 public delegate Task<(OperationPhase Phase, string Detail)> Probe(CancellationToken cancellationToken);
 
 /// <param name="Describe">The change, as shown for confirmation and written to the action log.</param>
-/// <param name="ConfirmText">What to type to confirm a destructive action.</param>
+/// <param name="ConfirmText">What to type to confirm a destructive action; null on a target where it asks only y/n.</param>
 /// <param name="Run">Makes the change; null when <paramref name="Start"/> does.</param>
 /// <param name="Prepare">
 /// Replaces <paramref name="Describe"/> for actions that must ask the cluster to say what they do; it checks the inputs
@@ -85,7 +85,7 @@ public sealed record ActionDef(
     string? Warning = null,
     bool Power = false,
     Func<Args, bool>? Applies = null,
-    Func<Args, string>? ConfirmText = null,
+    Func<Args, string?>? ConfirmText = null,
     Func<Args, IReadOnlyList<ActionInputDto>>? Inputs = null,
     bool Form = false,
     bool NeedsFaultAnalysis = false,
@@ -95,6 +95,9 @@ public sealed record ActionDef(
     TimeSpan? FollowFor = null,
     Func<ActionSession, Args, Args, CancellationToken, Task<IReadOnlyList<string>>>? Notes = null)
 {
+    /// <summary>Destructive only where there's something to type: a cluster's rollback, not an application's.</summary>
+    public Risk RiskOn(Args target) => Risk == Risk.Destructive && ConfirmText?.Invoke(target) is not null ? Risk.Destructive : Risk.Confirm;
+
     /// <summary>The change as confirmed and logged, asking the cluster where the action must.</summary>
     public async Task<string> DescribeAsync(ActionSession session, Args target, Args inputs, CancellationToken cancellationToken) =>
         Prepare is { } prepare ? await prepare(session, target, inputs, cancellationToken) : Describe(target, inputs);
@@ -108,7 +111,7 @@ public sealed record ActionDef(
         return new ActionDto(
             Id,
             Title,
-            Risk == Risk.Destructive ? "destructive" : "confirm",
+            RiskOn(args) == Risk.Destructive ? "destructive" : "confirm",
             Warning,
             ConfirmText?.Invoke(args),
             target,

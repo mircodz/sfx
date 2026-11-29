@@ -60,7 +60,7 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
         {
             Details = [.. listed, .. Footnotes(targets.Count, note)],
             Warning = (action.Warning is { } warning ? warning + " " : "") + "They run one after another, and stop at the first that fails.",
-            Risk = RiskOf(action),
+            Risk = targets.Any(t => RiskOf(action, t) == ConfirmRisk.Destructive) ? ConfirmRisk.Destructive : ConfirmRisk.Normal,
             ConfirmText = targets.Count.ToString(CultureInfo.InvariantCulture),
             Toggles = flags.Select(Toggle).ToList(),
         };
@@ -279,7 +279,7 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
         {
             Details = details,
             Warning = action.Warning,
-            Risk = RiskOf(action),
+            Risk = RiskOf(action, target),
             ConfirmText = action.ConfirmText?.Invoke(target) ?? "",
             Toggles = flags.Select(Toggle).ToList(),
         };
@@ -462,7 +462,7 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
         });
     }
 
-    private static ConfirmRisk RiskOf(ActionDef action) => action.Risk == Risk.Destructive ? ConfirmRisk.Destructive : ConfirmRisk.Normal;
+    private static ConfirmRisk RiskOf(ActionDef action, Args target) => action.RiskOn(target) == Risk.Destructive ? ConfirmRisk.Destructive : ConfirmRisk.Normal;
 
     private static IEnumerable<StyledText> Footnotes(int count, string? note)
     {

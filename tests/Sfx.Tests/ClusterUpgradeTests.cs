@@ -96,7 +96,7 @@ public class ClusterUpgradeTests
     {
         var action = WebActions.For(new FakeCluster().Session(), "cluster", Cluster("false")).Single(a => a.Id == "cluster.upgrade");
 
-        Assert.Equal("confirm", action.Risk);
+        Assert.Equal(("destructive", "test"), (action.Risk, action.ConfirmText));
         Assert.True(action.Form);
         Assert.Equal("Nodes restart domain by domain on the new version or configuration.", action.Warning);
         Assert.Equal(["codeVersion", "configVersion", "mode"], action.Inputs.Select(i => i.Name));
@@ -132,7 +132,7 @@ public class ClusterUpgradeTests
         var ex = await Assert.ThrowsAsync<SfxException>(() => WebActions.RunAsync(
             session,
             action.Id,
-            new ActionRequest(new(action.Target), new() { ["codeVersion"] = "", ["mode"] = "monitored-rollback" }, null, action.Signature),
+            new ActionRequest(new(action.Target), new() { ["codeVersion"] = "", ["mode"] = "monitored-rollback" }, "test", action.Signature),
             default));
         Assert.Equal("Choose a code version, a config version or both.", ex.Message);
         Assert.Equal(400, WebServer.StatusOf(ex.Kind));
@@ -151,7 +151,7 @@ public class ClusterUpgradeTests
         };
 
         var ex = await Assert.ThrowsAsync<SfxException>(() =>
-            WebActions.RunAsync(session, action.Id, new ActionRequest(new(action.Target), inputs, null, action.Signature), default));
+            WebActions.RunAsync(session, action.Id, new ActionRequest(new(action.Target), inputs, "test", action.Signature), default));
         Assert.Equal("Max unhealthy services only applies to application upgrades.", ex.Message);
     }
 

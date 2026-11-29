@@ -339,6 +339,24 @@ public sealed class ActionFlowTests
     }
 
     [Fact]
+    public async Task Rolling_back_the_cluster_with_applications_asks_to_type_how_many_and_applications_alone_a_yes()
+    {
+        UpgradeRow Upgrading(string kind, string name) =>
+            new(name, kind, kind == "cluster" ? null : name, "1.0.0", new("RollingForwardPending", "Monitored", "2.0.0", "UD2", "", null, "None", "", "", [], "UD1", [], []));
+        using var tui = new TuiHarness(Cluster());
+        var rollback = await tui.Ui(() => tui.Shell.Views.UpgradeActions().Single(a => a.Id == "upgrade.rollback"));
+
+        await tui.Ui(() => rollback.RunAll!([Upgrading("cluster", "cluster"), Upgrading("application", "fabric:/App")], null, () => { }));
+        var mixed = await tui.Dialog<ConfirmDialog>();
+        Assert.Equal((ConfirmRisk.Destructive, "2"), (mixed.Risk, mixed.ConfirmText));
+        tui.Type("\x1b");
+        await tui.Until(() => tui.App.TopOverlay is null, "the dialog to close");
+
+        await tui.Ui(() => rollback.RunAll!([Upgrading("application", "fabric:/A"), Upgrading("application", "fabric:/B")], null, () => { }));
+        Assert.Equal(ConfirmRisk.Normal, (await tui.Dialog<ConfirmDialog>()).Risk);
+    }
+
+    [Fact]
     public async Task Marked_rows_are_listed_and_a_destructive_batch_asks_to_type_how_many()
     {
         using var tui = new TuiHarness(Cluster());

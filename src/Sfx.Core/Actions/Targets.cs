@@ -74,9 +74,11 @@ public static class Targets
         ["activationId"] = codePackage.ActivationId,
     };
 
-    public static Dictionary<string, string> Upgrade(UpgradeRow upgrade) => new()
+    /// <param name="context">Typed to confirm rolling back the cluster's upgrade.</param>
+    public static Dictionary<string, string> Upgrade(UpgradeRow upgrade, string context) => new()
     {
         ["kind"] = upgrade.Kind,
+        ["context"] = context,
         ["applicationId"] = upgrade.ApplicationId ?? "",
         ["name"] = upgrade.Name,
         ["state"] = upgrade.Report.State,

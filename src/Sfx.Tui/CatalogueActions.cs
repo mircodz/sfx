@@ -73,7 +73,7 @@ public sealed partial class Views
 
     public IReadOnlyList<EntityAction<ApplicationTypeUse>> TypeActions() => Actions<ApplicationTypeUse>("type", t => Targets.Type(t.Type, t.Applications > 0));
 
-    public IReadOnlyList<EntityAction<UpgradeRow>> UpgradeActions() => Actions<UpgradeRow>("upgrade", Targets.Upgrade);
+    public IReadOnlyList<EntityAction<UpgradeRow>> UpgradeActions() => Actions<UpgradeRow>("upgrade", u => Targets.Upgrade(u, session.Context.Name));
 
     public IReadOnlyList<EntityAction<StoreEntry>> StoreActions() =>
         Actions<StoreEntry>("store", e => Targets.StoreEntry(e.Path, e.Name, e.Folder, provision: e.Package is { Provisioned: null }));
