@@ -317,6 +317,20 @@ public static class Catalogue
                 new("parameters", "Parameters", "parameters"),
             ],
             Form: true,
+            Prepare: async (s, t, i, ct) =>
+            {
+                // Checked against the target version up front, so a dry run refuses what the upgrade would.
+                var request = UpgradeRequest(i);
+                var target = (await s.Inspector.GetApplicationTypeVersionsAsync(t["typeName"], ct)).FirstOrDefault(v => v.Version == request.TargetVersion)
+                    ?? throw SfxException.Invalid($"Version {request.TargetVersion} of {t["typeName"]} isn't provisioned.");
+                ApplicationLifecycle.MergeParameters(
+                    new Dictionary<string, string>(),
+                    target.DefaultParameterList ?? new Dictionary<string, string>(),
+                    request.Set!,
+                    request.Reset!,
+                    request.TargetVersion);
+                return ApplicationLifecycle.Describe(t["name"], request);
+            },
             Follow: (s, t, i, started) => async ct =>
             {
                 var report = UpgradeReport.From(await s.Inspector.GetApplicationUpgradeAsync(t["applicationId"], ct));

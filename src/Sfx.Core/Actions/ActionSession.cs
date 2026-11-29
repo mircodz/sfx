@@ -237,31 +237,49 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
     private async Task<(OperationPhase, string)> SettleAsync(Operation operation, Probe probe)
     {
         // Not tied to any request: the operation outlives the one that started it.
-        using var timeout = new CancellationTokenSource(FollowTimeout);
+        var (phase, detail) = await PollAsync(probe, FirstPoll, FollowTimeout, d => Update(operation.Id, OperationPhase.Running, d, finished: null), default);
+        return phase == OperationPhase.TimedOut ? (phase, $"Didn't finish within {Within(FollowTimeout)}; check the cluster.") : (phase, detail);
+    }
+
+    /// <summary>
+    /// Asks <paramref name="probe"/> after <paramref name="first"/>, then every <see cref="PollInterval"/>, until it's done
+    /// or failed; <see cref="OperationPhase.TimedOut"/> with the last detail once <paramref name="timeout"/> has passed.
+    /// </summary>
+    /// <param name="running">Each detail while it's still running.</param>
+    public async Task<(OperationPhase Phase, string Detail)> PollAsync(
+        Probe probe,
+        TimeSpan first,
+        TimeSpan timeout,
+        Action<string> running,
+        CancellationToken cancellationToken)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(timeout);
+        var last = "";
         try
         {
-            await Task.Delay(FirstPoll, timeout.Token);
+            await Task.Delay(first, limit.Token);
             while (true)
             {
                 try
                 {
-                    var (phase, detail) = await probe(timeout.Token);
+                    var (phase, detail) = await probe(limit.Token);
                     if (phase != OperationPhase.Running)
                     {
                         return (phase, detail);
                     }
-                    Update(operation.Id, phase, detail, finished: null);
+                    running(last = detail);
                 }
-                catch (Exception) when (!timeout.IsCancellationRequested)
+                catch (Exception) when (!limit.IsCancellationRequested)
                 {
                     // A blip talking to the cluster; the next poll asks again.
                 }
-                await Task.Delay(PollInterval, timeout.Token);
+                await Task.Delay(PollInterval, limit.Token);
             }
         }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            return (OperationPhase.TimedOut, $"Didn't finish within {Within(FollowTimeout)}; check the cluster.");
+            return (OperationPhase.TimedOut, last);
         }
     }
 

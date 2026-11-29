@@ -69,6 +69,22 @@ public sealed class ActionRunnerTests
     }
 
     [Fact]
+    public async Task Polling_reports_the_last_detail_on_timeout_and_stops_when_the_caller_cancels()
+    {
+        var session = Fast(new FakeCluster());
+        var asked = 0;
+        Sfx.Core.Actions.Probe probe = _ => Task.FromResult(++asked == 2 ? throw new HttpRequestException("blip") : (OperationPhase.Running, $"Poll {asked}."));
+
+        var (phase, detail) = await session.PollAsync(probe, TimeSpan.Zero, TimeSpan.FromMilliseconds(100), _ => { }, default);
+        using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        Assert.Equal(OperationPhase.TimedOut, phase);
+        Assert.Equal($"Poll {asked}.", detail);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => session.PollAsync(probe, TimeSpan.Zero, TimeSpan.FromMinutes(1), _ => { }, cancelled.Token));
+    }
+
+    [Fact]
     public void The_log_marks_the_front_end_that_asked_for_it()
     {
         var path = Path.Combine(Path.GetTempPath(), $"sfx-via-{Guid.NewGuid():N}.log");
