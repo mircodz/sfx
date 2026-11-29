@@ -257,12 +257,8 @@ public static class Catalogue
             "service",
             "Scale",
             Risk.Confirm,
-            (t, i) => t["kind"] == nameof(ServiceKind.Stateful)
-                ? $"Scale {t["name"]} to {Count(i.Int("count"), "replica")}" + (i.Optional("min") is { } min ? $" (min {min})" : "")
-                : $"Scale {t["name"]} to {(i.Int("count") == -1 ? "every node" : Count(i.Int("count"), "instance"))}",
-            (s, t, i, ct) => t["kind"] == nameof(ServiceKind.Stateful)
-                ? s.Operations.ScaleStatefulServiceAsync(t["serviceId"], i.Int("count"), i.Optional("min") is null ? null : i.Int("min"), ct)
-                : s.Operations.ScaleStatelessServiceAsync(t["serviceId"], i.Int("count"), ct),
+            DescribeScale,
+            ScaleAsync,
             "The cluster adds or removes replicas to match; nothing restarts.",
             Applies: t => t["applicationId"] != ClusterQueries.SystemApplicationId && t["count"].Length > 0,
             Inputs: t => t["kind"] == nameof(ServiceKind.Stateful)
@@ -482,6 +478,40 @@ public static class Catalogue
 
     private static string Describe(Args replica) =>
         replica["role"] == "Instance" ? $"instance {replica["replicaId"]}" : $"{replica["role"].ToLowerInvariant()} replica {replica["replicaId"]}";
+
+    private static string DescribeScale(Args service, Args inputs)
+    {
+        var (count, min) = ScaleSizes(service, inputs);
+        return service["kind"] == nameof(ServiceKind.Stateful)
+            ? $"Scale {service["name"]} to {Count(count, "replica")}" + (min is { } m ? $" (min {m})" : "")
+            : $"Scale {service["name"]} to {(count == -1 ? "every node" : Count(count, "instance"))}";
+    }
+
+    private static Task ScaleAsync(ActionSession s, Args service, Args inputs, CancellationToken ct)
+    {
+        var (count, min) = ScaleSizes(service, inputs);
+        return service["kind"] == nameof(ServiceKind.Stateful)
+            ? s.Operations.ScaleStatefulServiceAsync(service["serviceId"], count, min, ct)
+            : s.Operations.ScaleStatelessServiceAsync(service["serviceId"], count, ct);
+    }
+
+    /// <summary>The scale's target count and minimum (stateful, when given), refusing sizes that can't work.</summary>
+    private static (int Count, int? Min) ScaleSizes(Args service, Args inputs)
+    {
+        var stateful = service["kind"] == nameof(ServiceKind.Stateful);
+        var count = inputs.Int("count");
+        ApplicationLifecycle.CheckCount(stateful, count);
+        int? min = stateful && inputs.Optional("min") is not null ? inputs.Int("min") : null;
+        if (min < 1)
+        {
+            throw SfxException.Invalid("Min replicas must be at least 1.");
+        }
+        if (min > count)
+        {
+            throw SfxException.Invalid($"Min replicas ({min}) can't be more than target replicas ({count}).");
+        }
+        return (count, min);
+    }
 
     internal static string Count(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";
 

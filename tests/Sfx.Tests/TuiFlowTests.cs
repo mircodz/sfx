@@ -52,6 +52,25 @@ public class ActionFormTests
         Assert.Equal("Scale fabric:/App/Svc to 1 instance", Scale.Describe(Stateless, new Args(form.Inputs())));
     }
 
+    [Theory]
+    [InlineData("Stateful", "4", "3", "Min replicas (4) can't be more than target replicas (3).")]
+    [InlineData("Stateful", "0", "3", "Min replicas must be at least 1.")]
+    [InlineData("Stateful", "1", "0", "A stateful service needs at least 1 replica.")]
+    [InlineData("Stateless", null, "0", "A stateless service needs at least 1 instance, or -1 for one on every node.")]
+    [InlineData("Stateless", null, "-2", "A stateless service needs at least 1 instance, or -1 for one on every node.")]
+    public void Sizes_that_cannot_work_are_refused_before_asking_the_cluster(string kind, string? min, string count, string message)
+    {
+        var inputs = new Dictionary<string, string> { ["count"] = count };
+        if (min is not null)
+        {
+            inputs["min"] = min;
+        }
+
+        var refused = Assert.Throws<SfxException>(() => Scale.Describe(kind == "Stateful" ? Stateful : Stateless, new Args(inputs)));
+
+        Assert.Equal(message, refused.Message);
+    }
+
     [Fact]
     public void Choices_show_their_labels_and_send_their_values()
     {

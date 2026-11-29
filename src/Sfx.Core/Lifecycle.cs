@@ -87,11 +87,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         IReadOnlyDictionary<string, string> parameters,
         CancellationToken cancellationToken)
     {
-        var applicationName = FullName(name);
-        if (applicationName.Length <= "fabric:/".Length)
-        {
-            throw SfxException.Invalid("Give the application a name.");
-        }
+        var applicationName = ApplicationName(name);
         var defaults = await DefaultsAsync(typeName, typeVersion, cancellationToken);
         if (parameters.Keys.FirstOrDefault(k => !defaults.ContainsKey(k)) is { } unknown)
         {
@@ -272,10 +268,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         var types = await _queries.GetServiceTypesAsync(application.TypeName, application.TypeVersion, cancellationToken);
         var type = types.FirstOrDefault(t => t.Name == service.TypeName)
             ?? throw SfxException.Invalid($"{application.TypeName} {application.TypeVersion} has no service type {service.TypeName}.");
-        if (type.Stateful != service.Stateful)
-        {
-            throw SfxException.Invalid($"{type.Name} is a {(type.Stateful ? "stateful" : "stateless")} service type.");
-        }
+        CheckKind(type.Stateful, service);
         await client.Services.CreateServiceAsync(applicationId, Description(applicationName, service), cancellationToken: cancellationToken);
     }
 
@@ -308,7 +301,16 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
                 applicationName: new ApplicationName(applicationName));
     }
 
-    private static void Check(NewService service)
+    /// <summary>"fabric:/name" for what was typed, with or without "fabric:/"; refuses no name at all.</summary>
+    public static string ApplicationName(string name)
+    {
+        var trimmed = name.Trim();
+        var full = trimmed.StartsWith("fabric:/", StringComparison.Ordinal) ? trimmed.TrimEnd('/') : "fabric:/" + trimmed.Trim('/');
+        return full.Length > "fabric:/".Length ? full : throw SfxException.Invalid("Give the application a name.");
+    }
+
+    /// <summary>Refuses, before asking the cluster, a new service without a name or type, or with counts that can't work.</summary>
+    public static void Check(NewService service)
     {
         if (string.IsNullOrWhiteSpace(service.Name) || service.Name.Trim() == "fabric:/")
         {
@@ -318,12 +320,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         {
             throw SfxException.Invalid("Choose a service type.");
         }
-        if (service.Stateful ? service.Count < 1 : service.Count is 0 or < -1)
-        {
-            throw SfxException.Invalid(service.Stateful
-                ? "A stateful service needs at least 1 replica."
-                : "A stateless service needs at least 1 instance, or -1 for one on every node.");
-        }
+        CheckCount(service.Stateful, service.Count);
         if (service.Partitions < 1)
         {
             throw SfxException.Invalid("A service needs at least 1 partition.");
@@ -350,14 +347,28 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         return type.DefaultParameterList ?? new Dictionary<string, string>();
     }
 
+    /// <summary>Refuses a stateful service of a stateless type, and the other way round.</summary>
+    public static void CheckKind(bool typeStateful, NewService service)
+    {
+        if (typeStateful != service.Stateful)
+        {
+            throw SfxException.Invalid($"{service.TypeName} is a {(typeStateful ? "stateful" : "stateless")} service type.");
+        }
+    }
+
+    /// <summary>Refuses a replica count below 1, or an instance count below 1 other than -1 (one on every node).</summary>
+    public static void CheckCount(bool stateful, int count)
+    {
+        if (stateful ? count < 1 : count is 0 or < -1)
+        {
+            throw SfxException.Invalid(stateful
+                ? "A stateful service needs at least 1 replica."
+                : "A stateless service needs at least 1 instance, or -1 for one on every node.");
+        }
+    }
+
     private async Task<bool> DefaultServicesUpgradeEnabledAsync(CancellationToken cancellationToken) =>
         defaultServicesUpgradeEnabled is { } read
             ? await read(cancellationToken)
             : DefaultServices.UpgradeEnabled(await _inspector.GetClusterManifestAsync(cancellationToken));
-
-    private static string FullName(string name)
-    {
-        var trimmed = name.Trim();
-        return trimmed.StartsWith("fabric:/", StringComparison.Ordinal) ? trimmed.TrimEnd('/') : "fabric:/" + trimmed.Trim('/');
-    }
 }

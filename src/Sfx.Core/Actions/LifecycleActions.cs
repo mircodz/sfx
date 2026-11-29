@@ -28,7 +28,7 @@ public static class LifecycleActions
             "type",
             "Create application",
             Risk.Confirm,
-            (t, i) => $"Create {ApplicationName(i["name"])} ({t["typeName"]} {t["version"]})"
+            (t, i) => $"Create {ApplicationLifecycle.ApplicationName(i["name"])} ({t["typeName"]} {t["version"]})"
                 + (Parameters(t, i) is { Count: > 0 } set ? $", setting {string.Join(", ", set.Keys)}" : ""),
             (s, t, i, ct) => s.Lifecycle.CreateApplicationAsync(i["name"], t["typeName"], t["version"], Parameters(t, i), ct),
             "Its default services are created with it.",
@@ -41,7 +41,7 @@ public static class LifecycleActions
             Form: true,
             Follow: (s, _, i, _) => async ct =>
             {
-                var id = ClusterInspector.IdOf(ApplicationName(i["name"]));
+                var id = ClusterInspector.IdOf(ApplicationLifecycle.ApplicationName(i["name"]));
                 return Settle.EntityStatus((await s.Queries.GetApplicationAsync(id, ct))?.Status, nameof(ApplicationStatus.Ready), "application");
             }),
 
@@ -170,13 +170,6 @@ public static class LifecycleActions
             }),
     ];
 
-    /// <summary>"fabric:/name" for what was typed, with or without "fabric:/".</summary>
-    public static string ApplicationName(string name)
-    {
-        var trimmed = name.Trim();
-        return trimmed.StartsWith("fabric:/", StringComparison.Ordinal) ? trimmed.TrimEnd('/') : "fabric:/" + trimmed.Trim('/');
-    }
-
     /// <summary>A new service's full name: as typed when it starts with "fabric:/", else under the application.</summary>
     public static string ServiceName(string applicationName, string name)
     {
@@ -217,7 +210,13 @@ public static class LifecycleActions
             throw SfxException.Invalid("Give the service a name.");
         }
         var stateful = inputs["kind"] == nameof(ServiceKind.Stateful);
-        return new NewService(name, inputs["type"], stateful, inputs.Int("count"), inputs.Int("partitions"), inputs.Optional("persisted") != "no");
+        var service = new NewService(name, inputs["type"], stateful, inputs.Int("count"), inputs.Int("partitions"), inputs.Optional("persisted") != "no");
+        ApplicationLifecycle.Check(service);
+        foreach (var type in ServiceTypes(application).Where(t => t.Name == service.TypeName))
+        {
+            ApplicationLifecycle.CheckKind(type.Stateful, service);
+        }
+        return service;
     }
 
     private static ActionChoice[] OtherPlans(Args upgrade) =>

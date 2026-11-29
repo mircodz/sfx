@@ -325,6 +325,14 @@ public sealed class ApplicationTypeFlowTests : IDisposable
     }
 
     [Fact]
+    public void Creating_without_a_name_is_refused_before_asking_the_cluster()
+    {
+        var refused = Assert.Throws<SfxException>(() => Create.Describe(Type(VotingType), new Args(new Dictionary<string, string> { ["name"] = "fabric:/" })));
+
+        Assert.Equal("Give the application a name.", refused.Message);
+    }
+
+    [Fact]
     public void Types_offer_create_while_available_and_unprovision_when_unused_with_the_version_to_type()
     {
         _host.Power = true;
@@ -591,6 +599,26 @@ public class ServiceFormTests
 
         Field(form.Fields, "name").Value = "fabric:/Voting/sfx-test-data";
         Assert.Equal("fabric:/Voting/sfx-test-data", CreateService.Describe(Target, new Args(form.Inputs())).Split(' ')[1]);
+    }
+
+    [Theory]
+    [InlineData("VotingWebType", "Stateful", "3", "1", "VotingWebType is a stateless service type.")]
+    [InlineData("VotingDataType", "Stateless", "1", "1", "VotingDataType is a stateful service type.")]
+    [InlineData("VotingDataType", "Stateful", "0", "1", "A stateful service needs at least 1 replica.")]
+    [InlineData("VotingWebType", "Stateless", "0", "1", "A stateless service needs at least 1 instance, or -1 for one on every node.")]
+    [InlineData("VotingDataType", "Stateful", "3", "0", "A service needs at least 1 partition.")]
+    public void A_service_that_cannot_work_is_refused_before_asking_the_cluster(string type, string kind, string count, string partitions, string message)
+    {
+        var form = ActionForms.Generic(CreateService.Inputs!(Target));
+        Field(form.Fields, "name").Value = "fabric:/Voting/sfx-test";
+        Field(form.Fields, "type").Value = type;
+        Field(form.Fields, "kind").Value = kind;
+        Field(form.Fields, "count").Value = count;
+        Field(form.Fields, "partitions").Value = partitions;
+
+        var refused = Assert.Throws<SfxException>(() => CreateService.Describe(Target, new Args(form.Inputs())));
+
+        Assert.Equal(message, refused.Message);
     }
 
     private static readonly ServiceSettingSet Stateful = new(

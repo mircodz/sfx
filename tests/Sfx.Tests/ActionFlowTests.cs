@@ -431,6 +431,28 @@ public sealed class ActionFlowTests
         await tui.Until(() => cluster.CallsTo("UpdateServiceAsync").Count == 1, "the update");
     }
 
+    [Fact]
+    public async Task A_form_the_catalogue_refuses_says_why_and_opens_again_with_what_was_typed()
+    {
+        var cluster = Cluster()
+            .On(
+                "GetServiceDescriptionAsync",
+                new StatefulServiceDescription(new ServiceName("fabric:/App/Svc"), "SvcType", new SingletonPartitionSchemeDescription(), 3, 2, true))
+            .OnCall("UpdateServiceAsync");
+        using var tui = new TuiHarness(cluster);
+        await tui.Until(() => tui.Shell.Views.ServiceActions(App).Single(a => a.Id == "service.scale").Applies(Stateful), "the service's counts");
+
+        await Run(tui, v => v.ServiceActions(App), "service.scale", Stateful);
+        var form = await tui.Dialog<FormDialog>();
+        await tui.Ui(() => form.Form.Fields.Single(f => f.Key == "min").Value = "4");
+        tui.Type("\x13");
+
+        await tui.Message("Min replicas (4) can't be more than target replicas (3).");
+        var again = await tui.Dialog<FormDialog>();
+        Assert.Equal("4", again.Form.Fields.Single(f => f.Key == "min").Value);
+        Assert.Empty(cluster.CallsTo("UpdateServiceAsync"));
+    }
+
     private static readonly ApplicationRow Application = new("App", "fabric:/App", "AppType", "1.0.0", "Ready", HealthState.Ok);
 
     [Fact]
