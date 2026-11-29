@@ -8,7 +8,14 @@ public sealed record ActionChoice(string Value, string Label, string? Hint = nul
 /// <param name="Kind">How the browser asks for it: text, number, choice, flag, node (a node that's up, or none to let the
 /// cluster choose), version (a provisioned version of the app's type) or parameters (the app's parameters).</param>
 /// <param name="Default">Initial value; for text, what's typed in already (e.g. "fabric:/").</param>
-public sealed record ActionInputDto(string Name, string Label, string Kind, IReadOnlyList<ActionChoice>? Choices = null, string? Default = null);
+/// <param name="Required">Has to be given: its default only starts it off.</param>
+public sealed record ActionInputDto(
+    string Name,
+    string Label,
+    string Kind,
+    IReadOnlyList<ActionChoice>? Choices = null,
+    string? Default = null,
+    bool Required = false);
 
 /// <param name="Risk">"confirm" asks first; "destructive" also has the user type <paramref name="ConfirmText"/>.</param>
 /// <param name="Target">Identifies the entity; the browser sends it back unchanged to run the action.</param>

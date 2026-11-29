@@ -28,23 +28,26 @@ public sealed record CodePackageDto(
 internal static class ApiPackages
 {
     public static void Map(RouteGroupBuilder api) =>
-        api.MapGet("/nodes/{name}/packages", async (UiSession s, string name, CancellationToken ct) =>
+        api.MapGet("/nodes/{name}/packages", (UiSession s, string name, CancellationToken ct) => PackagesAsync(s, name, ct));
+
+    /// <summary>What's deployed on <paramref name="node"/>; none when it can't host replicas or, not up, doesn't answer.</summary>
+    internal static async Task<IReadOnlyList<DeployedPackageDto>> PackagesAsync(UiSession s, string node, CancellationToken ct)
+    {
+        var status = (await s.Inspector.GetNodeAsync(node, ct)).NodeStatus?.ToString() ?? "";
+        if (!ClusterQueries.MayHostReplicas(status))
         {
-            var status = (await s.Inspector.GetNodeAsync(name, ct)).NodeStatus?.ToString() ?? "";
-            if (!ClusterQueries.MayHostReplicas(status))
-            {
-                return [];
-            }
-            try
-            {
-                return await LoadAsync(s, name, ct);
-            }
-            // A disabled or disabling node may not answer for its packages; show none rather than fail.
-            catch (Exception) when (status != nameof(NodeStatus.Up) && !ct.IsCancellationRequested)
-            {
-                return [];
-            }
-        });
+            return [];
+        }
+        try
+        {
+            return await LoadAsync(s, node, ct);
+        }
+        // A disabled or disabling node may not answer for its packages; show none rather than fail.
+        catch (Exception) when (status != nameof(NodeStatus.Up) && !ct.IsCancellationRequested)
+        {
+            return [];
+        }
+    }
 
     private static async Task<IReadOnlyList<DeployedPackageDto>> LoadAsync(UiSession s, string node, CancellationToken ct)
     {

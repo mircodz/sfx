@@ -220,6 +220,9 @@ public class ApplicationLifecycleTests
         var both = Assert.Throws<SfxException>(() =>
             ApplicationLifecycle.MergeParameters(defaults, defaults, new Dictionary<string, string> { ["A"] = "2" }, ["A"], "2.0"));
         Assert.Equal("'A' can't be both set and reset to its default.", both.Message);
+
+        var reset = Assert.Throws<SfxException>(() => ApplicationLifecycle.MergeParameters(defaults, defaults, new Dictionary<string, string>(), ["B"], "2.0"));
+        Assert.Equal("Version 2.0 has no parameter 'B'.", reset.Message);
     }
 
     [Fact]

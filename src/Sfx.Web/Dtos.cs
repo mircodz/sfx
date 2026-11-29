@@ -225,7 +225,8 @@ public sealed record EventDto(DateTime Time, string Kind, string EntityKind, str
 
 public sealed record EventsDto(IReadOnlyList<EventDto> Events, string? Unavailable);
 
-public sealed record ActivityDto(DateTimeOffset Time, string User, string Context, string Action, string Outcome, bool Succeeded);
+/// <param name="Via">The front end that made the change, when the log says: "sfx cli".</param>
+public sealed record ActivityDto(DateTimeOffset Time, string User, string Context, string Action, string Outcome, bool Succeeded, string? Via = null);
 
 public sealed record TextDto(string Text, string Format);
 

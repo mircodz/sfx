@@ -23,6 +23,12 @@ internal abstract record EntityRef
 
     public sealed record Store(string Path) : EntityRef;
 
+    /// <summary>A code package on a node; <paramref name="App"/> as <see cref="Named"/>.</summary>
+    public sealed record CodePackage(string NodeName, Named App, string ServicePackage, string Name) : EntityRef;
+
+    /// <summary>The upgrade of the cluster or of an application.</summary>
+    public sealed record Upgrade(EntityRef Of) : EntityRef;
+
     /// <param name="bare">What a name without a prefix is: an application or service, or (where only nodes make sense) a node.</param>
     public static EntityRef Parse(string text, Bare bare = Bare.Named)
     {
@@ -58,6 +64,19 @@ internal abstract record EntityRef
                 ? new AppType(name, version)
                 : throw CliFailure.Usage($"'{text}' isn't an application type; write type/<name> or type/<name>@<version>.");
         }
+        if (Prefixed(t, "codepackage/") is { } code)
+        {
+            return code.Split('/') is [{ Length: > 0 } n, .. { Length: > 0 } app, { Length: > 0 } package, { Length: > 0 } name]
+                && Parse(string.Join('/', app)) is Named named
+                ? new CodePackage(n, named, package, name)
+                : throw CliFailure.Usage($"'{text}' isn't a code package; write codepackage/<node>/<app>/<service package>/<code package>.");
+        }
+        if (Prefixed(t, "upgrade/") is { } upgrade)
+        {
+            return Parse(upgrade) is var of and (Cluster or Named)
+                ? new Upgrade(of)
+                : throw CliFailure.Usage($"'{text}' isn't an upgrade; write upgrade/cluster or upgrade/<app>.");
+        }
         if (t.StartsWith("store:", StringComparison.Ordinal))
         {
             return new Store(ImageStore.Normalize(t["store:".Length..]));
@@ -88,49 +107,85 @@ internal abstract record EntityRef
         Guid.TryParse(text, out var id) ? id : throw CliFailure.Usage($"'{text}' isn't a partition id.");
 }
 
-/// <summary>An entity the cluster has; <see cref="Name"/> is how to write it back to sfx.</summary>
+/// <summary>
+/// An entity the cluster has; <see cref="Name"/> is how to write it back to sfx, <see cref="Kind"/> the catalogue's kind of
+/// the actions on it.
+/// </summary>
 internal abstract record Entity
 {
     public abstract string Name { get; }
 
+    public abstract string Kind { get; }
+
     public sealed record Cluster : Entity
     {
         public override string Name => "cluster";
+
+        public override string Kind => "cluster";
     }
 
     public sealed record Node(string NodeName) : Entity
     {
         public override string Name => $"node/{NodeName}";
+
+        public override string Kind => "node";
     }
 
     public sealed record Application(string Id, string AppName) : Entity
     {
         public override string Name => AppName;
+
+        public override string Kind => "application";
     }
 
     public sealed record Service(string ApplicationId, string Id, string ServiceName) : Entity
     {
         public override string Name => ServiceName;
+
+        public override string Kind => "service";
     }
 
     public sealed record Partition(string ApplicationId, string ServiceId, string ServiceName, Guid Id) : Entity
     {
         public override string Name => $"partition/{Id}";
+
+        public override string Kind => "partition";
     }
 
     public sealed record Replica(Partition Owner, string Id) : Entity
     {
         public override string Name => $"replica/{Owner.Id}/{Id}";
+
+        public override string Kind => "replica";
     }
 
     public sealed record AppType(string TypeName, string? Version) : Entity
     {
         public override string Name => Version is null ? $"type/{TypeName}" : $"type/{TypeName}@{Version}";
+
+        public override string Kind => "type";
     }
 
     public sealed record StorePath(string Path) : Entity
     {
         public override string Name => $"store:/{Path.Replace('\\', '/')}";
+
+        public override string Kind => "store";
+    }
+
+    public sealed record CodePackage(string NodeName, Application App, string ServicePackage, string CodePackageName) : Entity
+    {
+        public override string Name => $"codepackage/{NodeName}/{App.AppName}/{ServicePackage}/{CodePackageName}";
+
+        public override string Kind => "codepackage";
+    }
+
+    /// <param name="Of">The cluster or an application.</param>
+    public sealed record Upgrade(Entity Of) : Entity
+    {
+        public override string Name => $"upgrade/{Of.Name}";
+
+        public override string Kind => "upgrade";
     }
 }
 
@@ -146,6 +201,9 @@ internal sealed class Resolver(UiSession s)
         EntityRef.Replica r => new Entity.Replica(await PartitionAsync(r.PartitionId, ct), r.Id),
         EntityRef.AppType t => await TypeAsync(t, ct),
         EntityRef.Store p => new Entity.StorePath(p.Path),
+        EntityRef.CodePackage c => new Entity.CodePackage(await NodeAsync(c.NodeName, ct), await ApplicationAsync(c.App, ct), c.ServicePackage, c.Name),
+        EntityRef.Upgrade { Of: EntityRef.Named app } => new Entity.Upgrade(await ApplicationAsync(app, ct)),
+        EntityRef.Upgrade => new Entity.Upgrade(new Entity.Cluster()),
         _ => throw new ArgumentOutOfRangeException(nameof(reference)),
     };
 
@@ -200,6 +258,9 @@ internal sealed class Resolver(UiSession s)
                 throw Ambiguous(typed, matches.Select(h => h.Title));
         }
     }
+
+    private async Task<Entity.Application> ApplicationAsync(EntityRef.Named named, CancellationToken ct) =>
+        await NamedAsync(named, ct) as Entity.Application ?? throw CliFailure.Usage($"{named.Name} is a service; give its application.");
 
     private async Task<Entity.Service?> ServiceAsync(string name, string serviceId, CancellationToken ct)
     {

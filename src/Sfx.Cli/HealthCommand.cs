@@ -23,10 +23,7 @@ internal static class HealthCommand
         var output = Scripting.OutputOf(options, ["text", "json"], "text");
         Scripting.Only(options, "health");
         var reference = EntityRef.Parse(name);
-        if (reference is EntityRef.AppType or EntityRef.Store)
-        {
-            throw CliFailure.Usage($"{name} has no health; try a cluster, node, application, service, partition or replica.");
-        }
+        NeedsHealth(reference, name);
         return async (s, ct) =>
         {
             var health = Dto.Health(await ReportAsync(s, await new Resolver(s).ResolveAsync(reference, ct), ct));
@@ -48,7 +45,16 @@ internal static class HealthCommand
         _ => throw CliFailure.Usage($"Unexpected argument '{args[1]}'."),
     };
 
-    private static Task<HealthReport> ReportAsync(UiSession s, Entity entity, CancellationToken ct) => entity switch
+    /// <summary>A usage error for an entity with no health of its own.</summary>
+    internal static void NeedsHealth(EntityRef reference, string name)
+    {
+        if (reference is EntityRef.AppType or EntityRef.Store or EntityRef.CodePackage or EntityRef.Upgrade)
+        {
+            throw CliFailure.Usage($"{name} has no health; try a cluster, node, application, service, partition or replica.");
+        }
+    }
+
+    internal static Task<HealthReport> ReportAsync(UiSession s, Entity entity, CancellationToken ct) => entity switch
     {
         Entity.Cluster => s.Inspector.GetClusterHealthAsync(ct),
         Entity.Node n => s.Inspector.GetNodeHealthAsync(n.NodeName, ct),

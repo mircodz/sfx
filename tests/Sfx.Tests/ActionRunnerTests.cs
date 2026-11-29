@@ -1,0 +1,129 @@
+using Microsoft.ServiceFabric.Common;
+using Sfx.Core;
+using Sfx.Core.Actions;
+
+namespace Sfx.Tests;
+
+/// <summary>The runner's dry run and how a caller waits for what it started.</summary>
+public sealed class ActionRunnerTests
+{
+    private static Args UpNode => new(new Dictionary<string, string> { ["node"] = "_Node_1", ["status"] = "Up" });
+
+    private static Args Restart => new(new Dictionary<string, string> { ["intent"] = "Restart" });
+
+    private static NodeInfo Node(NodeStatus status) => new(name: new NodeName("_Node_1"), nodeStatus: status);
+
+    private static ActionSession Fast(FakeCluster cluster)
+    {
+        var session = cluster.Session();
+        session.FirstPoll = session.PollInterval = TimeSpan.FromMilliseconds(10);
+        return session;
+    }
+
+    [Fact]
+    public async Task Describing_checks_like_running_but_changes_and_logs_nothing()
+    {
+        var cluster = new FakeCluster();
+        var session = cluster.Session();
+        var runner = new ActionRunner(session);
+
+        var description = await runner.DescribeAsync("node.deactivate", UpNode, Restart, _ => { }, _ => true, default);
+        var refused = await Assert.ThrowsAsync<SfxException>(() => runner.DescribeAsync("node.activate", UpNode, Restart, _ => { }, _ => true, default));
+
+        Assert.Equal("Deactivate _Node_1 (restart)", description);
+        Assert.Equal(ErrorKind.Conflict, refused.Kind);
+        Assert.Empty(cluster.Calls);
+        Assert.Empty(session.ReadLog(10));
+        Assert.Empty(session.GetOperations());
+    }
+
+    [Fact]
+    public async Task Waits_for_a_followed_change_to_finish()
+    {
+        var status = NodeStatus.Disabling;
+        var cluster = new FakeCluster().OnCall("DisableNodeAsync", _ => status = NodeStatus.Disabled).On("GetNodeInfoAsync", _ => Node(status));
+        var session = Fast(cluster);
+
+        var started = await new ActionRunner(session).RunAsync("node.deactivate", UpNode, Restart, _ => { }, _ => true, default);
+        var finished = await session.WhenFinishedAsync(started, Timeout.InfiniteTimeSpan, default);
+
+        Assert.Equal(OperationPhase.Running, started.Phase);
+        Assert.Equal((OperationPhase.Done, "Node is Disabled."), (finished.Phase, finished.Detail));
+        Assert.NotNull(finished.Finished);
+        Assert.Equal(["ok", "done"], session.ReadLog(10).Select(e => e.Outcome));
+        Assert.Equal(finished, await session.WhenFinishedAsync(started, Timeout.InfiniteTimeSpan, default));
+    }
+
+    [Fact]
+    public async Task A_change_that_takes_longer_than_the_follow_timeout_times_out()
+    {
+        var cluster = new FakeCluster().OnCall("DisableNodeAsync").On("GetNodeInfoAsync", _ => Node(NodeStatus.Disabling));
+        var session = Fast(cluster);
+        session.FollowTimeout = TimeSpan.FromMilliseconds(100);
+
+        var started = await new ActionRunner(session).RunAsync("node.deactivate", UpNode, Restart, _ => { }, _ => true, default);
+        var finished = await session.WhenFinishedAsync(started, Timeout.InfiniteTimeSpan, default);
+
+        Assert.Equal(OperationPhase.TimedOut, finished.Phase);
+        Assert.Equal("Didn't finish within 1 second; check the cluster.", finished.Detail);
+    }
+
+    [Fact]
+    public async Task Polling_reports_the_last_detail_on_timeout_and_stops_when_the_caller_cancels()
+    {
+        var session = Fast(new FakeCluster());
+        var asked = 0;
+        Sfx.Core.Actions.Probe probe = _ => Task.FromResult(++asked == 2 ? throw new HttpRequestException("blip") : (OperationPhase.Running, $"Poll {asked}."));
+
+        var (phase, detail) = await session.PollAsync(probe, TimeSpan.Zero, TimeSpan.FromMilliseconds(100), _ => { }, default);
+        using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+
+        Assert.Equal(OperationPhase.TimedOut, phase);
+        Assert.Equal($"Poll {asked}.", detail);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => session.PollAsync(probe, TimeSpan.Zero, TimeSpan.FromMinutes(1), _ => { }, cancelled.Token));
+    }
+
+    [Fact]
+    public async Task Placement_of_a_big_service_is_recounted_every_partitions_per_100_seconds()
+    {
+        var partitions = Enumerable.Range(0, 200)
+            .Select(_ => new StatefulServicePartitionInfo(
+                HealthState.Ok,
+                ServicePartitionStatus.Ready,
+                new SingletonPartitionInformation(new PartitionId(Guid.NewGuid())),
+                targetReplicaSetSize: 3))
+            .ToArray<ServicePartitionInfo>();
+        var cluster = new FakeCluster().Paged("GetPartitionInfoListAsync", partitions).Paged<ReplicaInfo>("GetReplicaInfoListAsync");
+        var probe = Catalogue.Placed(Fast(cluster), "orders~Counter", null, _ => Task.FromResult((3, true)));
+
+        var first = await probe(default);
+        var second = await probe(default);
+
+        Assert.Equal(OperationPhase.Running, first.Phase);
+        Assert.Equal(first, second);
+        Assert.Equal(200, cluster.CallsTo("GetReplicaInfoListAsync").Count);
+    }
+
+    [Fact]
+    public void The_log_marks_the_front_end_that_asked_for_it_after_the_user_keeping_six_fields()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"sfx-via-{Guid.NewGuid():N}.log");
+        try
+        {
+            new ActionLog(path).Append("dev", "http://dev/", "Restart replica 1", "ok");
+            new ActionLog(path, "sfx cli").Append("dev", "http://dev/", "Restart replica 2", "ok");
+
+            var entries = new ActionLog(path).ReadLast();
+            var line = File.ReadLines(path).Last().Split('\t');
+
+            Assert.Equal([(Environment.UserName, null), (Environment.UserName, "sfx cli")], entries.Select(e => (e.User, e.Via)));
+            Assert.Equal(6, line.Length);
+            Assert.Equal($"{Environment.UserName} (sfx cli)", line[1]);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}

@@ -24,10 +24,29 @@ public sealed class ActionRunner(ActionSession session, CancellationToken stoppi
         // Checked and confirmed: the caller going away mustn't stop the change halfway, unlogged and unfollowed.
         using var run = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         run.CancelAfter(Timeout);
-        var description = action.Prepare is { } prepare ? await prepare(session, target, inputs, run.Token) : action.Describe(target, inputs);
+        var description = await DescribeAsync(action, target, inputs, run.Token);
         var probe = await ChangeAsync(action, description, target, inputs, run.Token);
         return session.Track(action.Id, Catalogue.EntityOf(action.Kind, target), description, probe);
     }
+
+    /// <summary>
+    /// The checks and the description of <see cref="RunAsync"/>, asking the cluster where the action does, without
+    /// changing or logging anything: a dry run, or the question before a change.
+    /// </summary>
+    public async Task<string> DescribeAsync(
+        string id,
+        Args target,
+        Args inputs,
+        Action<ActionDef> gate,
+        Func<string, bool> confirmed,
+        CancellationToken cancellationToken)
+    {
+        var action = await CheckAsync(id, target, inputs, gate, confirmed, cancellationToken);
+        return await DescribeAsync(action, target, inputs, cancellationToken);
+    }
+
+    private async Task<string> DescribeAsync(ActionDef action, Args target, Args inputs, CancellationToken ct) =>
+        action.Prepare is { } prepare ? await prepare(session, target, inputs, ct) : action.Describe(target, inputs);
 
     private async Task<ActionDef> CheckAsync(string id, Args target, Args inputs, Action<ActionDef> gate, Func<string, bool> confirmed, CancellationToken ct)
     {

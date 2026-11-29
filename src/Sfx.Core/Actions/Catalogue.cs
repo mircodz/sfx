@@ -317,10 +317,24 @@ public static class Catalogue
                 new("parameters", "Parameters", "parameters"),
             ],
             Form: true,
+            Prepare: async (s, t, i, ct) =>
+            {
+                // Checked against the target version up front, so a dry run refuses what the upgrade would.
+                var request = UpgradeRequest(i);
+                var target = (await s.Inspector.GetApplicationTypeVersionsAsync(t["typeName"], ct)).FirstOrDefault(v => v.Version == request.TargetVersion)
+                    ?? throw SfxException.Invalid($"Version {request.TargetVersion} of {t["typeName"]} isn't provisioned.");
+                ApplicationLifecycle.MergeParameters(
+                    new Dictionary<string, string>(),
+                    target.DefaultParameterList ?? new Dictionary<string, string>(),
+                    request.Set!,
+                    request.Reset!,
+                    request.TargetVersion);
+                return ApplicationLifecycle.Describe(t["name"], request);
+            },
             Follow: (s, t, i, started) => async ct =>
             {
                 var report = UpgradeReport.From(await s.Inspector.GetApplicationUpgradeAsync(t["applicationId"], ct));
-                return Forward(report, report.Target == i["version"], started);
+                return Settle.UpgradeSince(report, report.Target == i["version"], started);
             }),
 
         new(
@@ -348,7 +362,7 @@ public static class Catalogue
                 ? s.Operations.ResumeClusterUpgradeAsync(t["nextDomain"], ct)
                 : s.Operations.ResumeApplicationUpgradeAsync(t["applicationId"], t["nextDomain"], ct),
             Applies: t => t["state"] == nameof(UpgradeState.RollingForwardPending) && t["nextDomain"].Length > 0,
-            Follow: (s, t, _, _) => async ct => Forward(await UpgradeAsync(s, t, ct))),
+            Follow: (s, t, _, _) => async ct => Settle.UpgradeOutcome(await UpgradeAsync(s, t, ct))),
 
         new(
             "upgrade.rollback",
@@ -400,7 +414,7 @@ public static class Catalogue
                 var progress = await s.Inspector.GetClusterUpgradeAsync(ct);
                 var matches = (i.Optional("codeVersion") is not { } code || progress.CodeVersion == code)
                     && (i.Optional("configVersion") is not { } config || progress.ConfigVersion == config);
-                return Forward(UpgradeReport.From(progress), matches, started);
+                return Settle.UpgradeSince(UpgradeReport.From(progress), matches, started);
             }),
 
         new(
@@ -490,11 +504,19 @@ public static class Catalogue
         return new ApplicationUpgradeRequest(inputs["version"], plan, set, reset, UpgradePolicy.Parse(PolicyFields(inputs), plan.Monitored));
     }
 
+    internal static Probe ScaleFollow(ActionSession s, Args target, Args inputs) =>
+        Placed(s, target["serviceId"], null, _ => Task.FromResult((inputs.Int("count"), target["kind"] == nameof(ServiceKind.Stateful))));
+
     /// <summary>
-    /// A big service costs a call per partition, so it's recounted every partitions/100 seconds (at least 3); polls in
-    /// between get the last count.
+    /// Every partition of the service (or just <paramref name="partitionId"/>) has the <paramref name="requested"/> number of
+    /// replicas or instances ready. A big service costs a call per partition, so it's recounted every partitions/100 seconds
+    /// (at least every <see cref="ActionSession.PollInterval"/>); polls in between get the last count.
     /// </summary>
-    internal static Probe ScaleFollow(ActionSession s, Args target, Args inputs)
+    public static Probe Placed(
+        ActionSession s,
+        string serviceId,
+        string? partitionId,
+        Func<CancellationToken, Task<(int Count, bool Stateful)>> requested)
     {
         (OperationPhase Phase, string Detail)? last = null;
         var next = DateTime.MinValue;
@@ -504,17 +526,25 @@ public static class Catalogue
             {
                 return previous;
             }
-            var partitions = await s.Queries.GetPartitionsAsync(target["serviceId"], ct);
-            var counts = await Bounded.SelectAsync(partitions, async p =>
-            {
-                var replicas = await s.Queries.GetReplicasAsync(p.Id, ct);
-                return (p.Status, replicas.Count(r => r.Status == nameof(ReplicaStatus.Ready) && CountedRoles.Contains(r.Role)));
-            });
-            next = DateTime.UtcNow + TimeSpan.FromSeconds(Math.Max(3, partitions.Count / 100.0));
-            last = Settle.Scale(inputs.Int("count"), counts, target["kind"] == nameof(ServiceKind.Stateful));
+            var partitions = (await s.Queries.GetPartitionsAsync(serviceId, ct)).Where(p => partitionId is null || p.Id.ToString() == partitionId).ToList();
+            var (count, stateful) = await requested(ct);
+            var counts = await ReadyCountsAsync(s, partitions, ct);
+            next = DateTime.UtcNow + TimeSpan.FromSeconds(Math.Max(s.PollInterval.TotalSeconds, partitions.Count / 100.0));
+            last = Settle.Scale(count, counts, stateful);
             return last.Value;
         };
     }
+
+    /// <summary>Per partition: its status and how many of its replicas or instances are ready, as <see cref="Settle.Scale"/> takes them.</summary>
+    private static async Task<IReadOnlyList<(string Status, int Ready)>> ReadyCountsAsync(
+        ActionSession s,
+        IReadOnlyList<PartitionRow> partitions,
+        CancellationToken ct) =>
+        await Bounded.SelectAsync(partitions, async p =>
+        {
+            var replicas = await s.Queries.GetReplicasAsync(p.Id, ct);
+            return (p.Status, replicas.Count(r => r.Status == nameof(ReplicaStatus.Ready) && CountedRoles.Contains(r.Role)));
+        });
 
     private static Probe NodeReaches(ActionSession s, string node, string expected) => async ct =>
         Settle.NodeStatus(expected, (await s.Inspector.GetNodeAsync(node, ct)).NodeStatus?.ToString() ?? "");
@@ -523,19 +553,4 @@ public static class Catalogue
         target["kind"] == "cluster"
             ? UpgradeReport.From(await s.Inspector.GetClusterUpgradeAsync(ct))
             : UpgradeReport.From(await s.Inspector.GetApplicationUpgradeAsync(target["applicationId"], ct));
-
-    /// <summary>The upgrade started at <paramref name="started"/>, once the cluster reports it (<paramref name="matches"/> the request).</summary>
-    private static (OperationPhase Phase, string Detail) Forward(UpgradeReport report, bool matches, DateTime started) =>
-        matches && Settle.IsThisUpgrade(new UpgradeRow("", "", null, "", report).StartedUtc, started)
-            ? Forward(report)
-            : (OperationPhase.Running, "Waiting for the upgrade to start.");
-
-    private static (OperationPhase Phase, string Detail) Forward(UpgradeReport report) =>
-        Settle.UpgradeOutcome(
-            report.State,
-            report.FailureReason,
-            report.CurrentDomain,
-            report.NextDomain,
-            report.Domains.Count(d => d.State == nameof(UpgradeDomainState.Completed)),
-            report.Domains.Count);
 }

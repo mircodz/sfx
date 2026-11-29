@@ -421,6 +421,7 @@ internal static class GetCommand
         new("ACTION", a => a.Action),
         new("USER", a => a.User, Wide: true),
         new("OUTCOME", a => a.Outcome, Wide: true),
+        new("VIA", a => a.Via, Wide: true),
     ];
 
     /// <summary>Prints rows as <c>-o</c> asks, after <c>--filter</c> and <c>--health</c>.</summary>

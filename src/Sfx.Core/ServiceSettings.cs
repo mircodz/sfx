@@ -92,6 +92,9 @@ public sealed class ServiceSettings(IServiceFabricClient client)
         ["instance-restart-wait"] = ServiceUpdateFlags.InstanceRestartWaitDuration,
     };
 
+    /// <summary>The keys <see cref="UpdateAsync"/> takes for a stateful or stateless service.</summary>
+    public static IEnumerable<string> Keys(bool stateful) => (stateful ? StatefulFlags : StatelessFlags).Keys;
+
     public async Task<ServiceSettingSet> GetAsync(string serviceId, CancellationToken cancellationToken)
     {
         var description = await client.Services.GetServiceDescriptionAsync(serviceId, cancellationToken: cancellationToken);

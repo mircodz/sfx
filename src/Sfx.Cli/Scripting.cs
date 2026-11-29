@@ -5,10 +5,10 @@ using Sfx.Web;
 
 namespace Sfx.Cli;
 
-/// <summary>The scripting commands: <c>sfx get</c>, <c>describe</c>, <c>health</c>, <c>actions</c> and <c>store</c>.</summary>
+/// <summary>The scripting commands: <c>sfx get</c>, <c>describe</c>, <c>health</c>, <c>actions</c>, <c>run</c>, <c>wait</c> and <c>store</c>.</summary>
 public static class Scripting
 {
-    public static readonly IReadOnlyList<string> Commands = ["get", "describe", "health", "actions", "store"];
+    public static readonly IReadOnlyList<string> Commands = ["get", "describe", "health", "actions", "run", "wait", "store"];
 
     public static bool IsCommand(string? word) => word is not null && Commands.Contains(word);
 
@@ -18,15 +18,22 @@ public static class Scripting
         sfx describe <entity>       what the entity's page shows
         sfx health <entity>         why it's unhealthy, down to the events
         sfx actions <entity>        what can be done to it, and the arguments each takes
+        sfx run <action> <entity>   do one of them: [--arg key=value ...] [--dry-run] [--yes] [--wait [<time>]]
+        sfx wait <entity> --healthy|--upgraded|--placed|--gone [--timeout <time>]
         sfx store ls|du [<path>]    the image store: what's in it, or sizes largest first
+        sfx store upload|rm ...     copy a local folder into it, or delete from it
 
-        -o <format>    get: table, wide, json or name; describe, health: text or json; actions: table, wide or json; store: json
+        -o <format>    get: table, wide, json or name; describe, health, run: text or json; actions: table, wide or json;
+                       store: json
         <entity>       cluster, node/<name>, fabric:/<app>[/<service>] (fabric:/ optional), partition/<id>,
-                       replica/<partition id>/<id>, type/<name>[@<version>], store:/<path>
+                       replica/<partition id>/<id>, type/<name>[@<version>], store:/<path>,
+                       codepackage/<node>/<app>/<service package>/<code package>, upgrade/cluster, upgrade/<app>
         The cluster: -c <context>, --endpoint <endpoint> [--auth <methods>], or the active context.
-        Only prompts (to sign in) when run in a terminal; otherwise a sign-in that needs a person fails with exit 5.
-        Exit codes: 0 ok, 1 the cluster call failed or found nothing, 2 usage or invalid input, 3 refused or the cluster's
-        state is in the way, 4 no answer in time, 5 couldn't connect or sign in.
+        Only prompts (to sign in, or to confirm a change) when run in a terminal; otherwise a sign-in that needs a person
+        fails with exit 5, and a change needs --yes.
+        Exit codes: 0 ok, 1 the cluster call failed, found nothing, or the change failed, 2 usage or invalid input,
+        3 refused (read-only, not offered, not confirmed) or the cluster's state is in the way, 4 no answer in time or
+        the wait ran out, 5 couldn't connect or sign in, 130 interrupted.
         Errors go to stderr: "sfx: <message>", or {"error": "<message>"} with -o json. sfx <command> --help for more.
         """;
 
@@ -36,6 +43,8 @@ public static class Scripting
         "describe" => DescribeCommand.Help,
         "health" => HealthCommand.Help,
         "actions" => ActionsCommand.Help,
+        "run" => RunCommand.Help,
+        "wait" => WaitCommand.Help,
         _ => StoreCommand.Help,
     };
 
@@ -67,6 +76,8 @@ public static class Scripting
                 "describe" => DescribeCommand.Prepare(rest, options, console),
                 "health" => HealthCommand.Prepare(rest, options, console),
                 "actions" => ActionsCommand.Prepare(rest, options, console),
+                "run" => RunCommand.Prepare(rest, options, console),
+                "wait" => WaitCommand.Prepare(rest, options, console),
                 "store" => StoreCommand.Prepare(rest, options, console),
                 _ => throw CliFailure.Usage($"No command '{command}'."),
             };
@@ -136,6 +147,14 @@ public static class Scripting
             ("--health", options.Health is not null),
             ("--no-headers", options.NoHeaders),
             ("-l", options.Long),
+            ("--arg", options.Args is not null),
+            ("--args-file", options.ArgsFile is not null),
+            ("--reset-param", options.ResetParams is not null),
+            ("--dry-run", options.DryRun),
+            ("--yes", options.Yes),
+            ("--wait", options.Wait is not null),
+            ("--timeout", options.Timeout is not null),
+            ($"--{options.Until}", options.Until is not null),
         ];
         if (all.FirstOrDefault(o => o.Given && !applies.Contains(o.Name)) is { Name: { } wrong })
         {

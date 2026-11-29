@@ -49,7 +49,7 @@ public static class Settle
         }
 
         var at = AtScale(requested, partitions);
-        var detail = $"{at} of {partitions.Count} partitions at {requested} {(stateful ? "replicas" : "instances")}.";
+        var detail = $"{at} of {Catalogue.Count(partitions.Count, "partition")} at {Catalogue.Count(requested, stateful ? "replica" : "instance")}.";
         return partitions.Count > 0 && at == partitions.Count ? (Done, detail) : (Running, detail);
     }
 
@@ -75,6 +75,12 @@ public static class Settle
     public static bool IsThisUpgrade(DateTime? upgradeStartedUtc, DateTime operationStartedUtc) =>
         upgradeStartedUtc is { } at && at >= operationStartedUtc - ClockSkew;
 
+    /// <summary>The upgrade started at <paramref name="started"/>, once the cluster reports it (<paramref name="matches"/> the request).</summary>
+    public static (OperationPhase Phase, string Detail) UpgradeSince(UpgradeReport report, bool matches, DateTime started) =>
+        matches && IsThisUpgrade(new UpgradeRow("", "", null, "", report).StartedUtc, started)
+            ? UpgradeOutcome(report)
+            : (Running, "Waiting for the upgrade to start.");
+
     /// <summary>An upgrade going forward: done when it completes, failed when it rolls back or fails.</summary>
     public static (OperationPhase Phase, string Detail) UpgradeOutcome(
         string state,
@@ -89,8 +95,18 @@ public static class Settle
         "RollingBackInProgress" => (Running, Reason("Rolling back", failureReason)),
         "Failed" => (Failed, Reason("Failed", failureReason)),
         "RollingForwardPending" => (Running, $"Waiting to be resumed into UD {nextDomain}."),
-        _ => (Running, $"UD {(currentDomain.Length > 0 ? currentDomain : "-")}, {domainsDone} of {domains} domains done."),
+        _ => (Running, $"UD {(currentDomain.Length > 0 ? currentDomain : "-")}, {domainsDone} of {Catalogue.Count(domains, "domain")} done."),
     };
+
+    /// <summary>An upgrade going forward, as its report says.</summary>
+    public static (OperationPhase Phase, string Detail) UpgradeOutcome(UpgradeReport report) =>
+        UpgradeOutcome(
+            report.State,
+            report.FailureReason,
+            report.CurrentDomain,
+            report.NextDomain,
+            report.Domains.Count(d => d.State == "Completed"),
+            report.Domains.Count);
 
     /// <summary>An upgrade rolling back: done once it's back on the previous version.</summary>
     public static (OperationPhase Phase, string Detail) RollbackOutcome(string state, string failureReason, string currentDomain) => state switch

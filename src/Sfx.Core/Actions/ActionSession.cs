@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+
 namespace Sfx.Core.Actions;
 
 /// <summary>Optional system services; what the cluster doesn't run isn't offered.</summary>
@@ -39,13 +41,11 @@ public sealed record Operation(
 public class ActionSession(ClusterSession cluster, ActionLog log)
 {
     private const int KeptOperations = 50;
-    private static readonly TimeSpan FollowTimeout = TimeSpan.FromMinutes(30);
-    private static readonly TimeSpan FirstPoll = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(3);
 
     private readonly Lock _logLock = new();
     private readonly Lock _operationsLock = new();
     private readonly List<Operation> _operations = [];
+    private readonly ConcurrentDictionary<string, Task<Operation>> _following = new();
     private Task<SystemServices>? _systemServices;
     private (DateTime At, bool Enabled)? _defaultServicesUpgrade;
     private ApplicationLifecycle? _lifecycle;
@@ -65,6 +65,14 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
 
     public ImageStore ImageStore => _imageStore ??= new(Queries.Client);
     public ServiceSettings ServiceSettings => _serviceSettings ??= new(Queries.Client);
+
+    /// <summary>How long a change is followed before it counts as timed out; <c>sfx run --wait</c> sets its own.</summary>
+    public TimeSpan FollowTimeout { get; set; } = TimeSpan.FromMinutes(30);
+
+    /// <summary>How often the cluster is asked how far a change got, after a first look at <see cref="FirstPoll"/>.</summary>
+    public TimeSpan PollInterval { get; internal set; } = TimeSpan.FromSeconds(3);
+
+    public TimeSpan FirstPoll { get; internal set; } = TimeSpan.FromSeconds(2);
 
     /// <summary>
     /// Which optional system services the cluster runs; asked once per connection since they rarely change. A failed
@@ -149,8 +157,31 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
             return Open(action, entity, description, OperationPhase.Done, "Requested.");
         }
         var operation = Begin(action, entity, description);
-        _ = Task.Run(() => FollowAsync(operation, probe));
+        var follow = _following[operation.Id] = Task.Run(() => FollowAsync(operation, probe));
+        _ = follow.ContinueWith(_ => _following.TryRemove(operation.Id, out var _), TaskScheduler.Default);
         return operation;
+    }
+
+    /// <summary>
+    /// The operation once it's done, failed or timed out; as it is then (still running) once <paramref name="within"/> has
+    /// passed, which leaves the follow going; as it is now when nothing follows it.
+    /// </summary>
+    public async Task<Operation> WhenFinishedAsync(Operation operation, TimeSpan within, CancellationToken cancellationToken)
+    {
+        if (_following.TryGetValue(operation.Id, out var follow))
+        {
+            try
+            {
+                return await follow.WaitAsync(within, cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+            }
+        }
+        lock (_operationsLock)
+        {
+            return _operations.FirstOrDefault(o => o.Id == operation.Id) ?? operation;
+        }
     }
 
     /// <summary>
@@ -163,19 +194,21 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
     /// <summary>How far a running operation is; <paramref name="progress"/> null once it can't be counted.</summary>
     public void Progress(Operation operation, string detail, double? progress) => Update(operation.Id, OperationPhase.Running, detail, null, progress);
 
-    /// <summary>Ends an operation and logs how it ended.</summary>
-    public void Finish(Operation operation, OperationPhase phase, string detail)
+    /// <summary>Ends an operation and logs how it ended; returns it ended.</summary>
+    public Operation Finish(Operation operation, OperationPhase phase, string detail)
     {
         Changed();
-        Update(operation.Id, phase, detail, DateTime.UtcNow);
+        var finished = operation with { Phase = phase, Detail = detail, Finished = DateTime.UtcNow, Progress = null };
+        Update(finished.Id, phase, detail, finished.Finished);
         TryLog(operation.Description, phase == OperationPhase.Done ? "done" : $"failed: {detail}");
+        return finished;
     }
 
-    /// <summary>Polls until the change is done, failed or 30 minutes have passed, then finishes the operation.</summary>
-    public async Task FollowAsync(Operation operation, Probe probe)
+    /// <summary>Polls until the change is done, failed or <see cref="FollowTimeout"/> has passed, then finishes the operation.</summary>
+    public async Task<Operation> FollowAsync(Operation operation, Probe probe)
     {
         var (phase, detail) = await SettleAsync(operation, probe);
-        Finish(operation, phase, detail);
+        return Finish(operation, phase, detail);
     }
 
     /// <summary>What the front end caches about the cluster is out of date.</summary>
@@ -213,33 +246,59 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
     private async Task<(OperationPhase, string)> SettleAsync(Operation operation, Probe probe)
     {
         // Not tied to any request: the operation outlives the one that started it.
-        using var timeout = new CancellationTokenSource(FollowTimeout);
+        var (phase, detail) = await PollAsync(probe, FirstPoll, FollowTimeout, d => Update(operation.Id, OperationPhase.Running, d, finished: null), default);
+        return phase == OperationPhase.TimedOut ? (phase, $"Didn't finish within {Within(FollowTimeout)}; check the cluster.") : (phase, detail);
+    }
+
+    /// <summary>
+    /// Asks <paramref name="probe"/> after <paramref name="first"/>, then every <see cref="PollInterval"/>, until it's done
+    /// or failed; <see cref="OperationPhase.TimedOut"/> with the last detail once <paramref name="timeout"/> has passed.
+    /// </summary>
+    /// <param name="running">Each detail while it's still running.</param>
+    public async Task<(OperationPhase Phase, string Detail)> PollAsync(
+        Probe probe,
+        TimeSpan first,
+        TimeSpan timeout,
+        Action<string> running,
+        CancellationToken cancellationToken)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(timeout);
+        var last = "";
         try
         {
-            await Task.Delay(FirstPoll, timeout.Token);
+            await Task.Delay(first, limit.Token);
             while (true)
             {
                 try
                 {
-                    var (phase, detail) = await probe(timeout.Token);
+                    var (phase, detail) = await probe(limit.Token);
                     if (phase != OperationPhase.Running)
                     {
                         return (phase, detail);
                     }
-                    Update(operation.Id, phase, detail, finished: null);
+                    running(last = detail);
                 }
-                catch (Exception) when (!timeout.IsCancellationRequested)
+                catch (Exception) when (!limit.IsCancellationRequested)
                 {
                     // A blip talking to the cluster; the next poll asks again.
                 }
-                await Task.Delay(PollInterval, timeout.Token);
+                await Task.Delay(PollInterval, limit.Token);
             }
         }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            return (OperationPhase.TimedOut, $"Didn't finish within {FollowTimeout.TotalMinutes:0} minutes; check the cluster.");
+            return (OperationPhase.TimedOut, last);
         }
     }
+
+    /// <summary>"30 minutes", "2 hours", "90 seconds".</summary>
+    private static string Within(TimeSpan time) => time switch
+    {
+        { Ticks: var t } when t % TimeSpan.TicksPerHour == 0 => Catalogue.Count((int)time.TotalHours, "hour"),
+        { Ticks: var t } when t % TimeSpan.TicksPerMinute == 0 => Catalogue.Count((int)time.TotalMinutes, "minute"),
+        _ => Catalogue.Count((int)Math.Ceiling(time.TotalSeconds), "second"),
+    };
 
     private void Update(string id, OperationPhase phase, string? detail, DateTime? finished, double? progress = null)
     {

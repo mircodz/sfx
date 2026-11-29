@@ -39,7 +39,7 @@ public sealed class CliTests : IDisposable
         isExpired: false,
         lastModifiedUtcTimestamp: Modified);
 
-    private static readonly ApplicationInfo Orders =
+    internal static readonly ApplicationInfo Orders =
         new("orders", new ApplicationName("fabric:/orders"), "OrdersType", "1.0.0", ApplicationStatus.Ready, healthState: HealthState.Ok);
 
     private static readonly ApplicationInfo ShopOrders =
@@ -68,7 +68,7 @@ public sealed class CliTests : IDisposable
         ["System"] = [],
     };
 
-    private static FakeCluster Cluster() => new FakeCluster()
+    internal static FakeCluster Cluster() => new FakeCluster()
         .Paged(
             "GetNodeInfoListAsync",
             new NodeInfo(
@@ -115,9 +115,12 @@ public sealed class CliTests : IDisposable
         return ui;
     }
 
-    private sealed record Result(int Code, string Out, string Error, bool Connected);
+    internal sealed record Result(int Code, string Out, string Error, bool Connected);
 
-    private static async Task<Result> Run(UiSession? session, params string[] args)
+    internal static Task<Result> Run(UiSession? session, params string[] args) => Ask(session, null, args);
+
+    /// <summary>Runs on a terminal that answers <paramref name="answers"/> when asked; null: no terminal.</summary>
+    internal static async Task<Result> Ask(UiSession? session, string? answers, params string[] args)
     {
         CliOptions options;
         IReadOnlyList<string> rest;
@@ -141,7 +144,7 @@ public sealed class CliTests : IDisposable
                 connected = true;
                 return Task.FromResult(session ?? throw new HttpRequestException("Connection refused"));
             },
-            new CliConsole(output, error, Color: false),
+            new CliConsole(output, error, Color: false, Interactive: answers is not null, In: answers is null ? null : new StringReader(answers)),
             default);
         return new Result(code, output.ToString().ReplaceLineEndings("\n"), error.ToString().ReplaceLineEndings("\n"), connected);
     }
@@ -500,7 +503,7 @@ public sealed class CliTests : IDisposable
         Assert.Equal("This context is read-only; it offers no actions.\n", readOnly.Error);
     }
 
-    private static readonly Guid PartitionId = new("11111111-1111-1111-1111-111111111111");
+    internal static readonly Guid PartitionId = new("11111111-1111-1111-1111-111111111111");
 
     private static readonly StatefulServicePartitionInfo Partition = new(
         HealthState.Ok,
@@ -509,7 +512,7 @@ public sealed class CliTests : IDisposable
         targetReplicaSetSize: 3,
         minReplicaSetSize: 2);
 
-    private static FakeCluster Partitioned() => Cluster()
+    internal static FakeCluster Partitioned() => Cluster()
         .On("GetServiceNameInfoAsync", new ServiceNameInfo("orders~Counter", new ServiceName("fabric:/orders/Counter")))
         .On("GetPartitionInfoAsync", Partition)
         .Paged<ServicePartitionInfo>("GetPartitionInfoListAsync", Partition)
@@ -545,7 +548,7 @@ public sealed class CliTests : IDisposable
         Assert.Equal((2, "sfx: Partitions are listed per service, and fabric:/orders isn't one.\n"), (app.Code, app.Error));
     }
 
-    private FakeCluster Store() => Cluster()
+    internal static FakeCluster Store() => Cluster()
         .On("GetImageStoreConnectionStringAsync", "fabric:ImageStore")
         .Throws("GetImageStoreInfoAsync", new ServiceFabricException("not supported", FabricErrorCodes.E_INVALIDARG, false))
         .Paged("GetApplicationTypeInfoListAsync", new ApplicationTypeInfo("OrdersType", "1.0.0", status: ApplicationTypeStatus.Available))

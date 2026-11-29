@@ -7,15 +7,27 @@ using Sfx.Web;
 namespace Sfx.Cli;
 
 /// <summary>Where a scripting command writes. <paramref name="Color"/>: whether to colour health words.</summary>
-/// <param name="Interactive">Whether stdin and stdout are a terminal, so signing in may prompt.</param>
-public sealed record CliConsole(TextWriter Out, TextWriter Error, bool Color, bool Interactive = false)
+/// <param name="Interactive">Whether stdin and stdout are a terminal, so signing in and changes may prompt.</param>
+/// <param name="In">Where prompts read answers; stdin.</param>
+/// <param name="Progress">Whether stderr is a terminal, so a long wait shows progress there.</param>
+public sealed record CliConsole(TextWriter Out, TextWriter Error, bool Color, bool Interactive = false, TextReader? In = null, bool Progress = false)
 {
     public static CliConsole Standard() =>
         new(
             Console.Out,
             Console.Error,
             UseColor(!Console.IsOutputRedirected, Environment.GetEnvironmentVariable("NO_COLOR")),
-            !Console.IsInputRedirected && !Console.IsOutputRedirected);
+            !Console.IsInputRedirected && !Console.IsOutputRedirected,
+            Console.In,
+            !Console.IsErrorRedirected);
+
+    /// <summary>Asks <paramref name="question"/> on stderr and returns the answer; null at the end of input.</summary>
+    public async Task<string?> AskAsync(string question, CancellationToken ct)
+    {
+        Error.Write(question);
+        Error.Flush();
+        return In is null ? null : await Task.Run(In.ReadLine, CancellationToken.None).WaitAsync(ct);
+    }
 
     /// <summary>Only on a terminal, and not when <c>NO_COLOR</c> is set to anything.</summary>
     public static bool UseColor(bool terminal, string? noColor) => terminal && string.IsNullOrEmpty(noColor);
@@ -156,4 +168,19 @@ internal static class Output
     public static string When(DateTime? time) => time is not { } t || t.Year <= 1
         ? ""
         : (t.Kind == DateTimeKind.Local ? t.ToUniversalTime() : t).ToString("yyyy-MM-dd HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>On a terminal, keeps one stderr line saying how <paramref name="task"/> is going (<paramref name="status"/>) until it ends.</summary>
+    public static async Task<T> ShowingAsync<T>(CliConsole console, Task<T> task, Func<string> status)
+    {
+        if (console.Progress)
+        {
+            var started = DateTime.UtcNow;
+            while (await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(1))) != task)
+            {
+                console.Error.Write($"\r\e[K{status()} ({Duration(DateTime.UtcNow - started)})");
+            }
+            console.Error.Write("\r\e[K");
+        }
+        return await task;
+    }
 }

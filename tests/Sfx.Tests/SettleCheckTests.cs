@@ -63,6 +63,8 @@ public class SettleCheckTests
     public void Scaling_is_done_when_every_ready_partition_has_the_count()
     {
         Assert.Equal((Done, "2 of 2 partitions at 3 replicas."), Settle.Scale(3, [("Ready", 3), ("Ready", 3)], stateful: true));
+        Assert.Equal((Done, "1 of 1 partition at 1 instance."), Settle.Scale(1, [("Ready", 1)], stateful: false));
+        Assert.Equal((Running, "0 of 1 partition at 1 replica."), Settle.Scale(1, [("Ready", 3)], stateful: true));
         Assert.Equal(Running, Settle.Scale(3, [("Ready", 3), ("Reconfiguring", 3)], stateful: true).Phase);
         Assert.Equal(Running, Settle.Scale(3, [], stateful: true).Phase);
     }
@@ -120,9 +122,10 @@ public class SettleCheckTests
     }
 
     [Fact]
-    public void An_upgrade_between_domains_says_so()
+    public void An_upgrade_says_its_domain_and_how_many_are_done()
     {
         Assert.Equal((Running, "UD -, 0 of 3 domains done."), Settle.UpgradeOutcome("RollingForwardInProgress", "", "", "0", 0, 3));
+        Assert.Equal((Running, "UD 0, 0 of 1 domain done."), Settle.UpgradeOutcome("RollingForwardInProgress", "", "0", "", 0, 1));
     }
 
     [Theory]

@@ -199,12 +199,14 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         IReadOnlyCollection<string> reset,
         string version)
     {
+        string Known(string name) => targetDefaults.ContainsKey(name) ? name : throw SfxException.Invalid($"Version {version} has no parameter '{name}'.");
+
         // A parameter the target dropped would make the cluster refuse, so it goes.
         var parameters = current.Where(kv => targetDefaults.ContainsKey(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
         var dropped = current.Keys.Where(k => !targetDefaults.ContainsKey(k)).ToList();
         foreach (var (name, value) in set)
         {
-            parameters[targetDefaults.ContainsKey(name) ? name : throw SfxException.Invalid($"Version {version} has no parameter '{name}'.")] = value;
+            parameters[Known(name)] = value;
         }
         foreach (var name in reset)
         {
@@ -212,7 +214,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
             {
                 throw SfxException.Invalid($"'{name}' can't be both set and reset to its default.");
             }
-            parameters.Remove(name);
+            parameters.Remove(Known(name));
         }
         return new UpgradeParameters(parameters, dropped);
     }

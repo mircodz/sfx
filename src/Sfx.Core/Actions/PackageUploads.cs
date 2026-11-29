@@ -98,7 +98,7 @@ public static class PackageUploads
     };
 
     /// <summary>Reports on the uploading thread, never going backwards (files upload in parallel).</summary>
-    internal sealed class Reporter(Action<UploadProgress> report) : IProgress<UploadProgress>
+    public sealed class Reporter(Action<UploadProgress> report) : IProgress<UploadProgress>
     {
         private readonly Lock _lock = new();
         private UploadProgress? _last;
