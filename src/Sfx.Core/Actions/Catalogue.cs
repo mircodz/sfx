@@ -15,6 +15,9 @@ public static class Catalogue
 
     private static readonly ActionChoice[] UpgradeModes = UpgradePlan.All.Select(p => new ActionChoice(p.Id, p.Title)).ToArray();
 
+    // A cluster upgrade, or a rollback undoing one, can walk every domain with health checks in between.
+    private static readonly TimeSpan UpgradeFollow = TimeSpan.FromHours(4);
+
     public static IReadOnlyList<ActionDef> All { get; } =
     [
         // Replicas: target partitionId, replicaId, node, role, serviceId, serviceKind
@@ -357,7 +360,8 @@ public static class Catalogue
                 ? s.Operations.ResumeClusterUpgradeAsync(t["nextDomain"], ct)
                 : s.Operations.ResumeApplicationUpgradeAsync(t["applicationId"], t["nextDomain"], ct),
             Applies: t => t["state"] == nameof(UpgradeState.RollingForwardPending) && t["nextDomain"].Length > 0,
-            Follow: (s, t, _, _) => async ct => Settle.UpgradeOutcome(await UpgradeAsync(s, t, ct))),
+            Follow: (s, t, _, _) => async ct => Settle.UpgradeOutcome(await UpgradeAsync(s, t, ct)),
+            FollowFor: UpgradeFollow),
 
         new(
             "upgrade.rollback",
@@ -377,7 +381,7 @@ public static class Catalogue
                 var report = await UpgradeAsync(s, t, ct);
                 return Settle.RollbackOutcome(report.State, report.FailureReason, report.CurrentDomain);
             },
-            FollowFor: TimeSpan.FromHours(1)),
+            FollowFor: UpgradeFollow),
 
         // Cluster: target name, azureManaged ("true", "false" or "unknown")
 
@@ -415,7 +419,7 @@ public static class Catalogue
                     && (i.Optional("configVersion") is not { } config || progress.ConfigVersion == config);
                 return Settle.UpgradeSince(UpgradeReport.From(progress), matches, started);
             },
-            FollowFor: TimeSpan.FromHours(4)),
+            FollowFor: UpgradeFollow),
 
         new(
             "cluster.recover-all",

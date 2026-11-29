@@ -108,7 +108,8 @@ public sealed class ActionRunnerTests
         TimeSpan? For(string id) => Catalogue.Find(id)!.FollowFor;
 
         Assert.Equal(TimeSpan.FromHours(2), For("application.upgrade"));
-        Assert.Equal(TimeSpan.FromHours(1), For("upgrade.rollback"));
+        Assert.Equal(TimeSpan.FromHours(4), For("upgrade.rollback"));
+        Assert.Equal(TimeSpan.FromHours(4), For("upgrade.resume"));
         Assert.Equal(TimeSpan.FromHours(4), For("cluster.upgrade"));
         Assert.Null(For("node.deactivate"));
         Assert.Equal(TimeSpan.FromMinutes(30), ActionSession.DefaultFollow);
