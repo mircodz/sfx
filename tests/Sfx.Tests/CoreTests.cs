@@ -93,3 +93,35 @@ public class CoreTests
         Assert.Equal(["1.9.0", "1.10.0", "_node_1", "_Node_2", "_Node_10", "A", "b", "x1", "x02"], names.Order(NaturalComparer.Instance));
     }
 }
+
+public class DeployedQueryTests
+{
+    [Fact]
+    public async Task An_application_gone_from_the_node_lists_nothing()
+    {
+        // The cluster answers 204 with no body; the client fails to read it.
+        var unreadable = new Microsoft.ServiceFabric.Common.Exceptions.ServiceFabricException(
+            "Failed to deserialize json response from server.",
+            new Newtonsoft.Json.JsonReaderException("Unexpected JsonToken None."));
+        var cluster = new FakeCluster()
+            .Throws("GetDeployedServiceReplicaInfoListAsync", unreadable)
+            .Throws("GetDeployedServicePackageInfoListAsync", unreadable)
+            .Throws("GetDeployedCodePackageInfoListAsync", unreadable);
+        var deployed = new DeployedQueries(cluster.Client);
+
+        Assert.Empty(await deployed.GetReplicasAsync("_Node_0", "orders", null, default));
+        Assert.Empty(await deployed.GetServicePackagesAsync("_Node_0", "orders", default));
+        Assert.Empty(await deployed.GetCodePackagesAsync("_Node_0", "orders", "OrdersPkg", default));
+    }
+
+    [Fact]
+    public async Task Other_failures_still_fail()
+    {
+        var cluster = new FakeCluster().Throws(
+            "GetDeployedServiceReplicaInfoListAsync",
+            new Microsoft.ServiceFabric.Common.Exceptions.ServiceFabricException("The cluster is busy.", FabricErrorCodes.E_FAIL, false));
+
+        await Assert.ThrowsAsync<Microsoft.ServiceFabric.Common.Exceptions.ServiceFabricException>(
+            () => new DeployedQueries(cluster.Client).GetReplicasAsync("_Node_0", "orders", null, default));
+    }
+}
