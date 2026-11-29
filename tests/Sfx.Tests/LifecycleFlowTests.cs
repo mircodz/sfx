@@ -305,7 +305,7 @@ public sealed class ApplicationTypeFlowTests : IDisposable
     [Fact]
     public async Task The_create_form_lists_the_type_s_parameters_with_their_defaults_and_can_be_submitted_as_it_is()
     {
-        var form = await ActionForms.LoadAsync(_host.Session, Create, Type(VotingType), CancellationToken.None);
+        var form = await ActionForms.LoadAsync(_host.Session, Create, Type(VotingType), newest: false, CancellationToken.None);
 
         Assert.Equal(["name", "param:Port", "param:Web_InstanceCount"], form.Fields.Select(f => f.Key));
         Assert.Equal("fabric:/", form.Fields[0].Value);
@@ -397,8 +397,10 @@ public class ApplicationUpgradeFormTests
     private static readonly ApplicationTypeRow V2 = new("VotingType", "2.0.0", "Available", new Dictionary<string, string> { ["B"] = "2", ["C"] = "3" });
     private static readonly ApplicationTypeRow V10 = new("VotingType", "10.0.0", "Available", new Dictionary<string, string> { ["B"] = "2" });
 
-    private static ActionForm Form(params ApplicationTypeRow[] versions) =>
-        ActionForms.ApplicationUpgrade(Target, versions, new Dictionary<string, string> { ["A"] = "x" });
+    private static ActionForm Form(params ApplicationTypeRow[] versions) => Form(newest: false, versions);
+
+    private static ActionForm Form(bool newest, params ApplicationTypeRow[] versions) =>
+        ActionForms.ApplicationUpgrade(Target, versions, new Dictionary<string, string> { ["A"] = "x" }, newest);
 
     private static FormField Field(ActionForm form, string key) => form.Fields.Single(f => f.Key == key);
 
@@ -418,6 +420,17 @@ public class ApplicationUpgradeFormTests
         Assert.Equal("in 2.0.0", Field(form, "param:C").Note);
         Assert.Contains(form.Fields, f => f.Key == "policy.healthCheckWait");
         Assert.False(form.AllowUnchanged);
+    }
+
+    [Fact]
+    public void Upgrading_starts_at_the_newest_other_version_or_is_refused_without_one()
+    {
+        var form = Form(newest: true, V1, V2, V10);
+
+        Assert.Equal("10.0.0", Field(form, "version").Value);
+        Assert.Equal(["Version  1.0.0 → 10.0.0"], ActionForms.Changes(form.Fields).Select(c => c.PlainText));
+        Assert.Equal("Upgrade fabric:/Voting to 10.0.0 (monitored, roll back on failure)", Describe(form));
+        Assert.Contains(":provision", Assert.Throws<SfxException>(() => Form(newest: true, V1)).Message);
     }
 
     [Fact]
@@ -481,7 +494,7 @@ public class ApplicationUpgradeFormTests
     [Theory]
     [InlineData('e')]
     [InlineData('u')]
-    public async Task E_and_u_edit_or_upgrade_an_application(char key)
+    public async Task E_edits_an_application_at_its_version_and_u_upgrades_it_to_the_newest(char key)
     {
         var page = new ResourceView<ApplicationRow>("applications", "apps", _ => Task.FromResult<IReadOnlyList<ApplicationRow>>([App]), a => a.Id)
             .Acting(_views.ApplicationActions())
@@ -491,7 +504,11 @@ public class ApplicationUpgradeFormTests
         var keymap = new Keymap();
         keymap.AddScope("page", () => page.Actions);
 
-        Assert.Equal("application.upgrade", keymap.Find(new KeyEvent(Key.Char, new Rune(key), KeyModifiers.None))?.Id);
+        var press = new KeyEvent(Key.Char, new Rune(key), KeyModifiers.None);
+
+        Assert.Equal(key == 'u' ? "application.upgrade-to-newest" : "application.upgrade", keymap.Find(press)?.Id);
+        Assert.True(keymap.Handle(press));
+        Assert.Equal(key == 'u' ? (0, 1) : (1, 0), (_host.Acts.Count, _host.Upgrades.Count));
     }
 
     [Fact]

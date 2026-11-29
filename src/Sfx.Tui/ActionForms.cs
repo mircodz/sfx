@@ -53,12 +53,14 @@ internal static class ActionForms
         ("maxPercentUnhealthyApplications", "Max unhealthy applications %"),
     ];
 
-    public static async Task<ActionForm> LoadAsync(ActionSession session, ActionDef action, Args target, CancellationToken ct) => action.Id switch
+    /// <param name="newest">For application.upgrade, start at the newest provisioned version other than today's.</param>
+    public static async Task<ActionForm> LoadAsync(ActionSession session, ActionDef action, Args target, bool newest, CancellationToken ct) => action.Id switch
     {
         "application.upgrade" => ApplicationUpgrade(
             target,
             await AvailableVersionsAsync(session, target["typeName"], ct),
-            await session.Lifecycle.GetParametersAsync(target["applicationId"], ct)),
+            await session.Lifecycle.GetParametersAsync(target["applicationId"], ct),
+            newest),
         "cluster.upgrade" => ClusterUpgrade(await session.ClusterUpgrades.GetOptionsAsync(ct)),
         "service.edit" => Settings(await session.ServiceSettings.GetAsync(target["serviceId"], ct)),
         _ => Generic(action.Inputs?.Invoke(target) ?? []),
@@ -109,18 +111,28 @@ internal static class ActionForms
     }
 
     /// <summary>
-    /// The version (today's to start with), the plan, every parameter of any provisioned version (empty follows the
-    /// version's default), and the policy.
+    /// The version (today's, or the newest other one), the plan, every parameter of any provisioned version (empty
+    /// follows the version's default), and the policy.
     /// </summary>
-    internal static ActionForm ApplicationUpgrade(Args app, IReadOnlyList<ApplicationTypeRow> versions, IReadOnlyDictionary<string, string> current)
+    internal static ActionForm ApplicationUpgrade(
+        Args app,
+        IReadOnlyList<ApplicationTypeRow> versions,
+        IReadOnlyDictionary<string, string> current,
+        bool newest)
     {
+        var choices = versions.Select(v => v.Version).Append(app["version"]).Distinct().Order(VersionOrder.Instance).ToList();
         var version = new FormField("version", "Version", app["version"])
         {
             Kind = FormFieldKind.Choice,
-            Choices = versions.Select(v => v.Version).Append(app["version"]).Distinct().Order(VersionOrder.Instance).ToList(),
+            Choices = choices,
             Note = $"now {app["version"]}",
             Hint = "the same version changes only parameters: services restart domain by domain",
         };
+        if (newest)
+        {
+            version.Value = choices.LastOrDefault(v => v != app["version"])
+                ?? throw SfxException.Conflict($"no other version of {app["typeName"]} is provisioned; :provision <path> uploads one");
+        }
         var plan = PlanField();
         var parameters = ParameterFields(versions, current, app["version"]).ToList();
         var policy = PolicyFields(cluster: false).ToList();

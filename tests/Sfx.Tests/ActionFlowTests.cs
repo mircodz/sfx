@@ -22,6 +22,7 @@ internal sealed class FakeHost(ActionSession session) : IActionHost
     public List<(ActionDef Action, Args Target)> Acts { get; } = [];
     public List<(ActionDef Action, IReadOnlyList<Args> Targets, string? Note)> Batches { get; } = [];
     public List<(string Local, string Folder)> Uploads { get; } = [];
+    public List<Args> Upgrades { get; } = [];
     public List<(string Title, IReadOnlyList<Choice> Choices)> Picks { get; } = [];
     public List<(string Title, IReadOnlyList<IResourceView> Pages, bool Replace)> Opens { get; } = [];
     public List<string> Warnings { get; } = [];
@@ -31,6 +32,8 @@ internal sealed class FakeHost(ActionSession session) : IActionHost
     public bool Offers(ActionDef action, Args target) => (!action.Power || Power) && Catalogue.Offered(session, action.Kind, target).Contains(action);
 
     public void Act(ActionDef action, Args target) => Acts.Add((action, target));
+
+    public void UpgradeToNewest(ActionDef action, Args application) => Upgrades.Add(application);
 
     public void ActOnAll(ActionDef action, IReadOnlyList<Args> targets, string? note, Action started)
     {
@@ -341,8 +344,8 @@ public sealed class ActionFlowTests
     [Fact]
     public async Task Rolling_back_the_cluster_with_applications_asks_to_type_how_many_and_applications_alone_a_yes()
     {
-        UpgradeRow Upgrading(string kind, string name) =>
-            new(name, kind, kind == "cluster" ? null : name, "1.0.0", new("RollingForwardPending", "Monitored", "2.0.0", "UD2", "", null, "None", "", "", [], "UD1", [], []));
+        var report = new UpgradeReport("RollingForwardPending", "Monitored", "2.0.0", "UD2", "", null, "None", "", "", [], "UD1", [], []);
+        UpgradeRow Upgrading(string kind, string name) => new(name, kind, kind == "cluster" ? null : name, "1.0.0", report);
         using var tui = new TuiHarness(Cluster());
         var rollback = await tui.Ui(() => tui.Shell.Views.UpgradeActions().Single(a => a.Id == "upgrade.rollback"));
 

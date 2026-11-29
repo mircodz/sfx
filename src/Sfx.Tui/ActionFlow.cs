@@ -33,11 +33,19 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
         }
         if (action.Form)
         {
-            LoadForm(action, target);
+            LoadForm(action, target, newest: false);
         }
         else
         {
             Ask(action, target, Questions(action, target), [], inputs => Confirm(action, target, inputs, [], back: null));
+        }
+    }
+
+    public void UpgradeToNewest(ActionDef action, Args application)
+    {
+        if (Ready())
+        {
+            LoadForm(action, application, newest: true);
         }
     }
 
@@ -227,10 +235,10 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
         ];
     }
 
-    private void LoadForm(ActionDef action, Args target)
+    private void LoadForm(ActionDef action, Args target, bool newest)
     {
         var title = $"{action.Title} {Catalogue.EntityOf(action.Kind, target)}";
-        Dialogs.Load(title, ct => ActionForms.LoadAsync(session, action, target, ct), Guard<ActionForm>(form => ShowForm(action, target, title, form)));
+        Dialogs.Load(title, ct => ActionForms.LoadAsync(session, action, target, newest, ct), Guard<ActionForm>(form => ShowForm(action, target, title, form)));
     }
 
     /// <summary>The form, then its review: the confirmation lists what changed, and no goes back to the form, as it was.</summary>
@@ -462,7 +470,8 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
         });
     }
 
-    private static ConfirmRisk RiskOf(ActionDef action, Args target) => action.RiskOn(target) == Risk.Destructive ? ConfirmRisk.Destructive : ConfirmRisk.Normal;
+    private static ConfirmRisk RiskOf(ActionDef action, Args target) =>
+        action.RiskOn(target) == Risk.Destructive ? ConfirmRisk.Destructive : ConfirmRisk.Normal;
 
     private static IEnumerable<StyledText> Footnotes(int count, string? note)
     {

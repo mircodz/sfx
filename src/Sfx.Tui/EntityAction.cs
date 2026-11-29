@@ -16,6 +16,9 @@ public interface IActionHost
     /// <summary>Asks for the action's inputs, confirms, then runs it and follows it in the activity strip.</summary>
     void Act(ActionDef action, Args target);
 
+    /// <summary>application.upgrade's form starting at the newest provisioned version other than today's.</summary>
+    void UpgradeToNewest(ActionDef action, Args application);
+
     /// <summary>
     /// The action on several targets after one confirmation, one after another until one fails; only actions whose
     /// inputs are all options can run this way.

@@ -27,7 +27,7 @@ public sealed partial class Views
         ["service.scale"] = ["s"],
         ["service.edit"] = ["e"],
         ["service.delete"] = ["ctrl+d"],
-        ["application.upgrade"] = ["e", "u"],
+        ["application.upgrade"] = ["e"],
         ["application.delete"] = ["ctrl+d"],
         ["type.create-application"] = ["ctrl+n"],
         ["type.unprovision"] = ["ctrl+d"],
@@ -41,7 +41,7 @@ public sealed partial class Views
         ["replica.force-remove"] = ["remove-force"],
         ["node.remove-state"] = ["remove-node-state"],
         ["service.edit"] = ["edit", "settings"],
-        ["application.upgrade"] = ["edit", "params", "upgrade"],
+        ["application.upgrade"] = ["edit", "params"],
         ["type.create-application"] = ["create", "new"],
         ["upgrade.change-plan"] = ["upgrade-mode"],
         ["cluster.recover-all"] = ["recover"],
@@ -64,7 +64,8 @@ public sealed partial class Views
 
     public IReadOnlyList<EntityAction<ServiceRow>> ServiceActions(ApplicationRow app) => Actions<ServiceRow>("service", s => ServiceTarget(app, s));
 
-    public IReadOnlyList<EntityAction<ApplicationRow>> ApplicationActions() => Actions<ApplicationRow>("application", ApplicationTarget);
+    public IReadOnlyList<EntityAction<ApplicationRow>> ApplicationActions() =>
+        [.. Actions<ApplicationRow>("application", ApplicationTarget), UpgradeToNewest()];
 
     public IReadOnlyList<EntityAction<string>> ClusterActions() => Actions<string>("cluster", ClusterTarget);
 
@@ -77,6 +78,21 @@ public sealed partial class Views
 
     public IReadOnlyList<EntityAction<StoreEntry>> StoreActions() =>
         Actions<StoreEntry>("store", e => Targets.StoreEntry(e.Path, e.Name, e.Folder, provision: e.Package is { Provisioned: null }));
+
+    /// <summary><c>u</c>: application.upgrade starting at the newest other version, where <c>e</c> starts at today's.</summary>
+    private EntityAction<ApplicationRow> UpgradeToNewest()
+    {
+        var upgrade = Catalogue.Find("application.upgrade")!;
+        return new(
+            "application.upgrade-to-newest",
+            "Upgrade",
+            app => host.Offers(upgrade, new Args(ApplicationTarget(app))),
+            app => host.UpgradeToNewest(upgrade, new Args(ApplicationTarget(app))))
+        {
+            Keys = ["u"],
+            Commands = ["upgrade"],
+        };
+    }
 
     /// <summary>Runs an action of the catalogue on a target, e.g. from a page's own key.</summary>
     private void Act(string id, IReadOnlyDictionary<string, string> target)
