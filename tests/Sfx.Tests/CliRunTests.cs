@@ -390,6 +390,25 @@ public sealed class CliRunTests : IDisposable
     private static readonly DateTime LongAgo = new(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
 
     /// <summary>An upgrade of fabric:/orders to 2.0.0 that started <paramref name="started"/> (default: long ago).</summary>
+    [Fact]
+    public async Task Changing_an_upgrade_plan_needs_the_plan()
+    {
+        var calls = new List<object?[]>();
+        var cluster = Upgradable()
+            .On("GetApplicationUpgradeAsync", Upgrade(UpgradeState.RollingForwardInProgress))
+            .On("UpdateApplicationUpgradeAsync", args =>
+            {
+                calls.Add(args);
+                return null;
+            });
+
+        var result = await Run(Session(cluster), "run", "upgrade.change-plan", "upgrade/fabric:/orders", "--yes");
+
+        Assert.Equal(2, result.Code);
+        Assert.StartsWith("sfx: upgrade.change-plan needs plan; it takes plan=", result.Error);
+        Assert.Empty(calls);
+    }
+
     private static ApplicationUpgradeProgressInfo Upgrade(UpgradeState state, DateTime? started = null) =>
         new(
             targetApplicationTypeVersion: "2.0.0",

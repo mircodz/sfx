@@ -131,7 +131,7 @@ public static class LifecycleActions
                 : s.Lifecycle.ChangeUpgradePlanAsync(t["applicationId"], UpgradePlan.Find(i["plan"]), ct),
             "Applies from the next upgrade domain; manual plans wait to be resumed into each domain.",
             Applies: t => t["state"] is nameof(UpgradeState.RollingForwardInProgress) or nameof(UpgradeState.RollingForwardPending),
-            Inputs: t => [new("plan", "Plan", "choice", OtherPlans(t), OtherPlans(t)[0].Value)],
+            Inputs: t => [new("plan", "Plan", "choice", OtherPlans(t), OtherPlans(t)[0].Value, Required: true)],
             Follow: (s, t, i, _) => async ct =>
             {
                 var report = await Catalogue.UpgradeAsync(s, t, ct);
