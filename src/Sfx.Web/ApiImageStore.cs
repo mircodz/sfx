@@ -154,7 +154,7 @@ internal static class ApiImageStore
         var ct = context.RequestAborted;
         if (s.ReadOnly)
         {
-            throw new ActionException("This context is read-only.", StatusCodes.Status403Forbidden);
+            throw SfxException.Refused("This context is read-only.");
         }
         if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
         {
@@ -164,7 +164,7 @@ internal static class ApiImageStore
             || !media.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase)
             || HeaderUtilities.RemoveQuotes(media.Boundary).Value is not { Length: > 0 } boundary)
         {
-            throw new ActionException("Send the package as multipart/form-data.", StatusCodes.Status415UnsupportedMediaType);
+            throw SfxException.Unsupported("Send the package as multipart/form-data.");
         }
 
         var temp = Directory.CreateTempSubdirectory("sfx-upload-").FullName;
@@ -183,10 +183,9 @@ internal static class ApiImageStore
                 var existing = await s.Inspector.GetApplicationTypeVersionsAsync(package.TypeName, ct);
                 if (existing.FirstOrDefault(t => t.Version == package.TypeVersion) is { } type)
                 {
-                    throw new ActionException(
+                    throw SfxException.Conflict(
                         $"{package.TypeName} {package.TypeVersion} is already {(type.Status == Microsoft.ServiceFabric.Common.ApplicationTypeStatus.Provisioning ? "being provisioned" : "provisioned")}. " +
-                        "Unprovision it first, or give the package a new version.",
-                        StatusCodes.Status409Conflict);
+                        "Unprovision it first, or give the package a new version.");
                 }
             }
 
@@ -246,11 +245,11 @@ internal static class ApiImageStore
             var destination = Path.GetFullPath(Path.Combine(root, relative));
             if (!destination.StartsWith(root, StringComparison.Ordinal))
             {
-                throw new ActionException($"'{fileName}' isn't a path inside the package.");
+                throw SfxException.Invalid($"'{fileName}' isn't a path inside the package.");
             }
             if (File.Exists(destination) || Directory.Exists(destination) || saved.Any(p => relative.StartsWith(p + "/", StringComparison.Ordinal)))
             {
-                throw new ActionException($"'{relative}' is in the upload twice.");
+                throw SfxException.Invalid($"'{relative}' is in the upload twice.");
             }
             try
             {
@@ -260,7 +259,7 @@ internal static class ApiImageStore
             }
             catch (IOException ex) when (!ct.IsCancellationRequested)
             {
-                throw new ActionException($"Couldn't receive '{relative}': {ex.Message}", StatusCodes.Status500InternalServerError);
+                throw SfxException.Failed($"Couldn't receive '{relative}': {ex.Message}");
             }
             saved.Add(relative);
         }
@@ -272,7 +271,7 @@ internal static class ApiImageStore
     {
         if (saved.Count == 0)
         {
-            throw new ActionException("Choose a package to upload: a package folder, or an .sfpkg or .zip file.");
+            throw SfxException.Invalid("Choose a package to upload: a package folder, or an .sfpkg or .zip file.");
         }
         string local, shown;
         if (saved.Count == 1 && PackageUpload.IsArchive(saved[0]))
@@ -291,9 +290,9 @@ internal static class ApiImageStore
             return LocalPackage.Open(local);
         }
         // Core names the folder it was given, which here is a temporary one: name what was uploaded instead.
-        catch (RefusedException ex)
+        catch (SfxException ex)
         {
-            throw new ActionException(ex.Message.Replace(local, shown).Replace(files, "the upload"));
+            throw SfxException.Invalid(ex.Message.Replace(local, shown).Replace(files, "the upload"));
         }
     }
 
@@ -307,11 +306,11 @@ internal static class ApiImageStore
         var path = ImageStore.Normalize(given).Replace('\\', '/');
         if (path.Length == 0 || path.Split('/').Any(part => part.Trim() is "" or "." or ".."))
         {
-            throw new ActionException($"'{given.Trim()}' isn't a path in the image store: it can't have empty, '.' or '..' parts.");
+            throw SfxException.Invalid($"'{given.Trim()}' isn't a path in the image store: it can't have empty, '.' or '..' parts.");
         }
         if (ImageStore.IsReserved(path))
         {
-            throw new ActionException($"{path.Split('/')[0]} is reserved for the cluster's own copies; upload somewhere else.");
+            throw SfxException.Invalid($"{path.Split('/')[0]} is reserved for the cluster's own copies; upload somewhere else.");
         }
         return path;
     }
@@ -364,7 +363,7 @@ internal static class ApiImageStore
 
     private static string Failure(string what, Exception ex) => ex switch
     {
-        RefusedException refused => refused.Message,
+        SfxException refused => refused.Message,
         OperationCanceledException => $"{what}: it took longer than {UploadTimeout.TotalHours:0} hours.",
         _ => $"{what}: {ex.GetBaseException().Message.TrimEnd('.')}.",
     };

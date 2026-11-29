@@ -88,7 +88,7 @@ public sealed partial class Views
         var config = Version("config");
         if (code is null && config is null)
         {
-            throw new RefusedException("choose a code version, a config version or both");
+            throw SfxException.Invalid("choose a code version, a config version or both");
         }
         var plan = PlanOf(fields);
         var policy = ParsePolicy(fields, plan, cluster: true);

@@ -44,8 +44,8 @@ public class CodePackageActionTests
         var session = new FakeCluster().Session();
         var target = CodePackage("");
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             WebActions.RunAsync(session, "codepackage.restart", new ActionRequest(target, null, null, session.Sign("codepackage.restart", target)), default));
-        Assert.Equal(409, ex.Status);
+        Assert.Equal(409, WebServer.StatusOf(ex.Kind));
     }
 }

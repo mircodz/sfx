@@ -135,15 +135,15 @@ public sealed class ClusterUpgrades(IServiceFabricClient client)
         // Checked again: whatever offered the upgrade may have been on screen for a while.
         if (await IsAzureManagedAsync(cancellationToken))
         {
-            throw new RefusedException(AzureManagedNote, conflict: true);
+            throw SfxException.Conflict(AzureManagedNote);
         }
         if (code is not null && !(await _inspector.GetProvisionedCodeVersionsAsync(cancellationToken)).Contains(code))
         {
-            throw new RefusedException($"Code version {code} isn't provisioned in this cluster.", conflict: true);
+            throw SfxException.Conflict($"Code version {code} isn't provisioned in this cluster.");
         }
         if (config is not null && !(await _inspector.GetProvisionedConfigVersionsAsync(cancellationToken)).Contains(config))
         {
-            throw new RefusedException($"Config version {config} isn't provisioned in this cluster.", conflict: true);
+            throw SfxException.Conflict($"Config version {config} isn't provisioned in this cluster.");
         }
 
         // Health policy fields left out keep the cluster's current values, which only its manifest has.
@@ -167,7 +167,7 @@ public sealed class ClusterUpgrades(IServiceFabricClient client)
     public async Task<string> ResumeNextAsync(CancellationToken cancellationToken)
     {
         var domain = await GetNextDomainAsync(cancellationToken)
-            ?? throw new RefusedException("The cluster's upgrade isn't waiting to start an upgrade domain.", conflict: true);
+            ?? throw SfxException.Conflict("The cluster's upgrade isn't waiting to start an upgrade domain.");
         await ResumeAsync(domain, cancellationToken);
         return domain;
     }
@@ -182,11 +182,11 @@ public sealed class ClusterUpgrades(IServiceFabricClient client)
     {
         if (Blank(codePath) is null && Blank(clusterManifestPath) is null)
         {
-            throw new RefusedException("Give the image store path of a code package, a cluster manifest or both.");
+            throw SfxException.Invalid("Give the image store path of a code package, a cluster manifest or both.");
         }
         if (await IsAzureManagedAsync(cancellationToken))
         {
-            throw new RefusedException(AzureManagedNote, conflict: true);
+            throw SfxException.Conflict(AzureManagedNote);
         }
         await client.Cluster.ProvisionClusterAsync(
             new ProvisionFabricDescription(Blank(codePath), Blank(clusterManifestPath)),
@@ -198,11 +198,11 @@ public sealed class ClusterUpgrades(IServiceFabricClient client)
     {
         if (Blank(codeVersion) is null && Blank(configVersion) is null)
         {
-            throw new RefusedException("Choose a code version, a config version or both.");
+            throw SfxException.Invalid("Choose a code version, a config version or both.");
         }
         if (await IsAzureManagedAsync(cancellationToken))
         {
-            throw new RefusedException(AzureManagedNote, conflict: true);
+            throw SfxException.Conflict(AzureManagedNote);
         }
         await client.Cluster.UnprovisionClusterAsync(
             new UnprovisionFabricDescription(Blank(codeVersion), Blank(configVersion)),
@@ -217,7 +217,7 @@ public sealed class ClusterUpgrades(IServiceFabricClient client)
     {
         var (code, config) = (Blank(codeVersion), Blank(configVersion));
         return code is null && config is null
-            ? throw new RefusedException("Choose a code version, a config version or both.")
+            ? throw SfxException.Invalid("Choose a code version, a config version or both.")
             : (code, config);
     }
 

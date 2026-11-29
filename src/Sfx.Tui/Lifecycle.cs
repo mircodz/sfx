@@ -361,7 +361,7 @@ public sealed partial class Views
         if (otherVersion)
         {
             target = versions.LastOrDefault(v => v != app.TypeVersion)
-                ?? throw new RefusedException($"no other version of {app.TypeName} is provisioned; :provision <path> uploads one");
+                ?? throw SfxException.Conflict($"no other version of {app.TypeName} is provisioned; :provision <path> uploads one");
         }
 
         var defaults = state.Versions.FirstOrDefault(v => v.Version == app.TypeVersion)?.DefaultParameters ?? new Dictionary<string, string>();
@@ -415,10 +415,10 @@ public sealed partial class Views
 
         if (version == app.TypeVersion && set.Count == 0 && reset.Count == 0)
         {
-            throw new RefusedException("nothing to change: pick another version, or change a parameter");
+            throw SfxException.Invalid("nothing to change: pick another version, or change a parameter");
         }
         var target = state.Versions.FirstOrDefault(v => v.Version == version)
-            ?? throw new RefusedException($"version {version} of {app.TypeName} isn't provisioned");
+            ?? throw SfxException.Invalid($"version {version} of {app.TypeName} isn't provisioned");
         var merged = ApplicationLifecycle.MergeParameters(state.Current, target.DefaultParameters, set, reset, version);
         var request = new ApplicationUpgradeRequest(version, plan, set, reset, ParsePolicy(fields, plan, cluster: false));
 
@@ -524,7 +524,7 @@ public sealed partial class Views
             {
                 value = FormField.TryParseDuration(value, out var duration)
                     ? ((long)duration.TotalSeconds).ToString(CultureInfo.InvariantCulture)
-                    : throw new RefusedException($"{field.Label} must be a duration like 30s, 5m or 1h.");
+                    : throw SfxException.Invalid($"{field.Label} must be a duration like 30s, 5m or 1h.");
             }
             values[field.Key[PolicyPrefix.Length..]] = value;
         }
@@ -626,7 +626,7 @@ public sealed partial class Views
             {
                 types = await queries.GetServiceTypesAsync(app.TypeName, app.TypeVersion, ct);
                 return types.Count == 0
-                    ? throw new RefusedException($"{app.TypeName} {app.TypeVersion} has no service types")
+                    ? throw SfxException.Conflict($"{app.TypeName} {app.TypeVersion} has no service types")
                     : CreateServiceFields(types);
             },
             fields => CreateServiceOperation(app, types, fields),
@@ -675,16 +675,16 @@ public sealed partial class Views
     {
         string Value(string key) => fields.First(f => f.Key == key).Value.Trim();
         var typeName = Value("type");
-        var type = types.FirstOrDefault(t => t.Name == typeName) ?? throw new RefusedException($"no service type {typeName}");
+        var type = types.FirstOrDefault(t => t.Name == typeName) ?? throw SfxException.Invalid($"no service type {typeName}");
         var stateful = Value("kind") == "Stateful";
         if (type.Stateful != stateful)
         {
-            throw new RefusedException($"{type.Name} is a {(type.Stateful ? "stateful" : "stateless")} service type");
+            throw SfxException.Invalid($"{type.Name} is a {(type.Stateful ? "stateful" : "stateless")} service type");
         }
         var count = int.Parse(Value("count"), CultureInfo.InvariantCulture);
         if (stateful ? count < 1 : count is 0 or < -1)
         {
-            throw new RefusedException(stateful ? "a stateful service needs at least 1 replica" : "instances: at least 1, or -1 for every node");
+            throw SfxException.Invalid(stateful ? "a stateful service needs at least 1 replica" : "instances: at least 1, or -1 for every node");
         }
         var partitions = int.Parse(Value("partitions"), CultureInfo.InvariantCulture);
         var persisted = fields.First(f => f.Key == "persisted").IsOn;
@@ -751,7 +751,7 @@ public sealed partial class Views
                     ServiceSettings.Parse(setting, text);
                     return null;
                 }
-                catch (RefusedException ex)
+                catch (SfxException ex)
                 {
                     return ex.Message;
                 }
@@ -763,7 +763,7 @@ public sealed partial class Views
         var changes = ServiceSettings.Changes(current, fields.Where(f => f.IsChanged).ToDictionary(f => f.Key, f => f.Value));
         if (changes.Count == 0)
         {
-            throw new RefusedException("those are the values it has already");
+            throw SfxException.Invalid("those are the values it has already");
         }
         var scales = changes.Keys.Any(key => key is "count" or "min-replicas" or "min-instances");
         return new Operation(

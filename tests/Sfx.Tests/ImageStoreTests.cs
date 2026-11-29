@@ -99,7 +99,7 @@ public class ImageStoreTests
     {
         var cluster = new FakeCluster().On("GetImageStoreContentAsync", _ => null);
 
-        var ex = await Assert.ThrowsAsync<NotFoundException>(() => new ImageStore(cluster.Client).GetContentAsync("Nope", default));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => new ImageStore(cluster.Client).GetContentAsync("Nope", default));
 
         Assert.Equal("There's nothing at Nope in the image store.", ex.Message);
     }
@@ -111,10 +111,10 @@ public class ImageStoreTests
             .Throws("GetImageStoreRootContentAsync", new ServiceFabricException("not supported", FabricErrorCodes.E_INVALIDARG, false))
             .On("GetImageStoreConnectionStringAsync", "xstore:AccountName=x");
 
-        var ex = await Assert.ThrowsAsync<RefusedException>(() => new ImageStore(cluster.Client).GetContentAsync(null, default));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => new ImageStore(cluster.Client).GetContentAsync(null, default));
 
         Assert.StartsWith("This cluster keeps packages in Azure blob storage, which can't be browsed through the cluster", ex.Message);
-        Assert.True(ex.Conflict);
+        Assert.Equal(ErrorKind.Conflict, ex.Kind);
     }
 
     [Fact]
@@ -141,13 +141,13 @@ public class ImageStoreTests
 
         Assert.Equal(
             "Choose what to delete: the image store's root can't be deleted.",
-            (await Assert.ThrowsAsync<RefusedException>(() => store.DeleteAsync(" / ", default))).Message);
+            (await Assert.ThrowsAsync<SfxException>(() => store.DeleteAsync(" / ", default))).Message);
         Assert.StartsWith(
             "Store is the cluster's own copy",
-            (await Assert.ThrowsAsync<RefusedException>(() => store.DeleteAsync(@"Store\ShopType", default))).Message);
+            (await Assert.ThrowsAsync<SfxException>(() => store.DeleteAsync(@"Store\ShopType", default))).Message);
         Assert.Equal(
             "ShopType 2.0.0 is still being provisioned from ShopType_2.0.0; wait for it to finish.",
-            (await Assert.ThrowsAsync<RefusedException>(() => store.DeleteAsync("ShopType_2.0.0/Code", default))).Message);
+            (await Assert.ThrowsAsync<SfxException>(() => store.DeleteAsync("ShopType_2.0.0/Code", default))).Message);
 
         await store.DeleteAsync("ShopType_1.0.0", default);
         Assert.Equal("ShopType_1.0.0", Assert.Single(cluster.CallsTo("DeleteImageStoreContentAsync"))[0]);
@@ -247,7 +247,7 @@ public class ImageStoreTests
     [InlineData("Store/x", "Store is reserved for the cluster's own copies; upload somewhere else.")]
     public async Task Refuses_upload_paths_it_should_not_write(string path, string message)
     {
-        var ex = await Assert.ThrowsAsync<RefusedException>(() => new ImageStore(new FakeCluster().Client).UploadFolderAsync(".", path, null, default));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => new ImageStore(new FakeCluster().Client).UploadFolderAsync(".", path, null, default));
 
         Assert.Equal(message, ex.Message);
     }

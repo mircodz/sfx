@@ -145,7 +145,7 @@ public sealed class ImageStore(IServiceFabricClient client)
         }
         catch (ServiceFabricException ex) when (ClusterQueries.IsGone(ex))
         {
-            throw new NotFoundException($"There's nothing at {folder} in the image store.", ex);
+            throw SfxException.NotFound($"There's nothing at {folder} in the image store.", ex);
         }
         catch (Exception ex) when (ex is ServiceFabricException or ServiceFabricRequestException && !cancellationToken.IsCancellationRequested)
         {
@@ -153,7 +153,7 @@ public sealed class ImageStore(IServiceFabricClient client)
             throw;
         }
         // The cluster answers a path that isn't there with nothing at all.
-        return content is null && folder.Length > 0 ? throw new NotFoundException($"There's nothing at {folder} in the image store.") : content;
+        return content is null && folder.Length > 0 ? throw SfxException.NotFound($"There's nothing at {folder} in the image store.") : content;
     }
 
     /// <summary>A failure browsing a store that isn't the native one is explained as that.</summary>
@@ -170,9 +170,8 @@ public sealed class ImageStore(IServiceFabricClient client)
         }
         if (kind is not ImageStoreKind.Native)
         {
-            throw new RefusedException(
+            throw SfxException.Conflict(
                 $"This cluster keeps packages in {Describe(kind)}, which can't be browsed through the cluster; only the native image store (fabric:ImageStore) can.",
-                conflict: true,
                 failure);
         }
     }
@@ -196,7 +195,7 @@ public sealed class ImageStore(IServiceFabricClient client)
         }
         catch (ServiceFabricException ex) when (ClusterQueries.IsGone(ex))
         {
-            throw new NotFoundException($"There's nothing at {folder} in the image store.", ex);
+            throw SfxException.NotFound($"There's nothing at {folder} in the image store.", ex);
         }
         catch (Exception ex) when (ex is ServiceFabricException or ServiceFabricRequestException && !cancellationToken.IsCancellationRequested)
         {
@@ -251,7 +250,7 @@ public sealed class ImageStore(IServiceFabricClient client)
                 return content.Files.Any(file => file.Name.Equals(LocalPackage.ManifestFile, StringComparison.OrdinalIgnoreCase)) ? f : null;
             }
             // Deleted since the root was listed.
-            catch (NotFoundException)
+            catch (SfxException ex) when (ex.Kind is ErrorKind.NotFound)
             {
                 return null;
             }
@@ -268,7 +267,7 @@ public sealed class ImageStore(IServiceFabricClient client)
         {
             store = await GetContentAsync(ReservedFolders[0], cancellationToken);
         }
-        catch (NotFoundException)
+        catch (SfxException ex) when (ex.Kind is ErrorKind.NotFound)
         {
             return [];
         }
@@ -279,7 +278,7 @@ public sealed class ImageStore(IServiceFabricClient client)
                 var content = await GetContentAsync(f.Path, cancellationToken);
                 return new ImageStoreTypeCopy(f.Path, f.Name, ManifestVersions(content.Files.Select(file => file.Name)));
             }
-            catch (NotFoundException)
+            catch (SfxException ex) when (ex.Kind is ErrorKind.NotFound)
             {
                 return null;
             }
@@ -360,21 +359,18 @@ public sealed class ImageStore(IServiceFabricClient client)
         var target = Normalize(path);
         if (target.Length == 0)
         {
-            throw new RefusedException("Choose what to delete: the image store's root can't be deleted.");
+            throw SfxException.Invalid("Choose what to delete: the image store's root can't be deleted.");
         }
         if (IsReserved(target))
         {
-            throw new RefusedException(
-                $"{TopOf(target)} is the cluster's own copy of what's provisioned; deleting from it breaks provisioning. Unprovision instead.",
-                conflict: true);
+            throw SfxException.Conflict(
+                $"{TopOf(target)} is the cluster's own copy of what's provisioned; deleting from it breaks provisioning. Unprovision instead.");
         }
 
         var types = await new ClusterQueries(client).GetApplicationTypesAsync(cancellationToken);
         if (MatchPackage(TopOf(target), types).Provisioned is { Status: nameof(ApplicationTypeStatus.Provisioning) } provisioning)
         {
-            throw new RefusedException(
-                $"{provisioning.Name} {provisioning.Version} is still being provisioned from {TopOf(target)}; wait for it to finish.",
-                conflict: true);
+            throw SfxException.Conflict($"{provisioning.Name} {provisioning.Version} is still being provisioned from {TopOf(target)}; wait for it to finish.");
         }
         try
         {
@@ -382,7 +378,7 @@ public sealed class ImageStore(IServiceFabricClient client)
         }
         catch (ServiceFabricException ex) when (ClusterQueries.IsGone(ex))
         {
-            throw new NotFoundException($"There's nothing at {target} in the image store.", ex);
+            throw SfxException.NotFound($"There's nothing at {target} in the image store.", ex);
         }
     }
 
@@ -395,7 +391,7 @@ public sealed class ImageStore(IServiceFabricClient client)
         var root = Path.GetFullPath(localFolder);
         if (!Directory.Exists(root))
         {
-            throw new RefusedException($"There's no folder {root}.");
+            throw SfxException.Invalid($"There's no folder {root}.");
         }
 
         var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Select(f => new FileInfo(f)).ToList();
@@ -488,7 +484,7 @@ public sealed class ImageStore(IServiceFabricClient client)
         }
         if (!Directory.Exists(share))
         {
-            throw new RefusedException($"This cluster keeps packages in a file share ({share}) that this machine can't reach.", conflict: true);
+            throw SfxException.Conflict($"This cluster keeps packages in a file share ({share}) that this machine can't reach.");
         }
         foreach (var file in files)
         {
@@ -567,15 +563,15 @@ public sealed class ImageStore(IServiceFabricClient client)
         var target = Normalize(storePath).Replace('\\', '/');
         if (target.Length == 0)
         {
-            throw new RefusedException("Choose where in the image store to upload to.");
+            throw SfxException.Invalid("Choose where in the image store to upload to.");
         }
         if (target.Split('/').Any(part => part is "" or "." or ".."))
         {
-            throw new RefusedException($"'{storePath}' isn't a path in the image store: it can't have empty, '.' or '..' parts.");
+            throw SfxException.Invalid($"'{storePath}' isn't a path in the image store: it can't have empty, '.' or '..' parts.");
         }
         if (IsReserved(target))
         {
-            throw new RefusedException($"{TopOf(target)} is reserved for the cluster's own copies; upload somewhere else.");
+            throw SfxException.Invalid($"{TopOf(target)} is reserved for the cluster's own copies; upload somewhere else.");
         }
         return target;
     }

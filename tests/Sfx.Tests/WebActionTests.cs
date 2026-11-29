@@ -38,9 +38,9 @@ public class WebActionTests
         var action = WebActions.For(session, "node", UpNode).Single(a => a.Id == "node.deactivate");
         var forged = new Dictionary<string, string>(action.Target) { ["node"] = "_Node_2" };
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             WebActions.RunAsync(session, action.Id, new ActionRequest(forged, new() { ["intent"] = "Pause" }, null, action.Signature), default));
-        Assert.Equal(403, ex.Status);
+        Assert.Equal(403, WebServer.StatusOf(ex.Kind));
     }
 
     [Fact]
@@ -50,12 +50,12 @@ public class WebActionTests
         var session = new FakeCluster().Session();
         var action = WebActions.For(session, "node", UpNode).Single(a => a.Id == "node.deactivate");
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             WebActions.RunAsync(session, action.Id, new ActionRequest(new(action.Target), new()
             {
                 ["intent"] = "RemoveData",
             }, null, action.Signature), default));
-        Assert.Equal(400, ex.Status);
+        Assert.Equal(400, WebServer.StatusOf(ex.Kind));
     }
 
     [Fact]
@@ -65,9 +65,9 @@ public class WebActionTests
         var action = WebActions.For(session, "node", UpNode).Single(a => a.Id == "node.restart");
 
         Assert.Equal("_Node_1", action.ConfirmText);
-        var ex = await Assert.ThrowsAsync<ActionException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             WebActions.RunAsync(session, action.Id, new ActionRequest(new(action.Target), null, "_Node_", action.Signature), default));
-        Assert.Equal(400, ex.Status);
+        Assert.Equal(400, WebServer.StatusOf(ex.Kind));
     }
 
     private static Dictionary<string, string> Service => new()
@@ -90,7 +90,7 @@ public class WebActionTests
         Assert.Equal("destructive", recover.Risk);
         Assert.Equal("fabric:/shop/Counter", recover.ConfirmText);
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             WebActions.RunAsync(session, recover.Id, new ActionRequest(new(recover.Target), null, null, recover.Signature), default));
         Assert.Equal("Type 'fabric:/shop/Counter' to confirm.", ex.Message);
     }
@@ -124,14 +124,14 @@ public class WebActionTests
         var session = cluster.Session(power: true);
         var recover = WebActions.For(session, "service", Service).Single(a => a.Id == "service.recover");
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() => WebActions.RunAsync(
+        var ex = await Assert.ThrowsAsync<SfxException>(() => WebActions.RunAsync(
             session,
             recover.Id,
             new ActionRequest(new(recover.Target), null, "fabric:/shop/Counter", recover.Signature),
             default,
             new CancellationToken(canceled: true)));
 
-        Assert.Equal(504, ex.Status);
+        Assert.Equal(504, WebServer.StatusOf(ex.Kind));
         Assert.Equal("sfx ui stopped; check the cluster", session.ReadLog(1).Single().Outcome);
     }
 
@@ -143,9 +143,9 @@ public class WebActionTests
         var action = WebActions.For(session, "node", down).Single(a => a.Id == "node.remove-state");
         session.Power = false;
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             WebActions.RunAsync(session, action.Id, new ActionRequest(new(action.Target), null, "_Node_1", action.Signature), default));
-        Assert.Equal(403, ex.Status);
+        Assert.Equal(403, WebServer.StatusOf(ex.Kind));
     }
 
     [Fact]
@@ -158,9 +158,9 @@ public class WebActionTests
         session.KnowSystemServices(new SystemServices(EventStore: false, RepairManager: false, FaultAnalysis: false));
 
         Assert.DoesNotContain(WebActions.For(session, "node", up), a => a.Id == "node.stop");
-        var ex = await Assert.ThrowsAsync<ActionException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             WebActions.RunAsync(session, stop.Id, new ActionRequest(new(stop.Target), new() { ["seconds"] = "60" }, "_Node_1", stop.Signature), default));
-        Assert.Equal(409, ex.Status);
+        Assert.Equal(409, WebServer.StatusOf(ex.Kind));
     }
 }
 

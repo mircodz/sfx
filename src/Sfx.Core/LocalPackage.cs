@@ -34,7 +34,7 @@ public sealed class LocalPackage : IDisposable
 
     /// <summary>
     /// Opens a package folder, or extracts an .sfpkg or .zip file first, and reads its type and version from the
-    /// ApplicationManifest.xml at its root. Throws a <see cref="RefusedException"/> saying what's wrong when it isn't a package.
+    /// ApplicationManifest.xml at its root. Throws a <see cref="SfxException"/> saying what's wrong when it isn't a package.
     /// </summary>
     public static LocalPackage Open(string path)
     {
@@ -47,7 +47,7 @@ public sealed class LocalPackage : IDisposable
         }
         if (!File.Exists(full))
         {
-            throw new RefusedException($"There's no folder or file {full}.");
+            throw SfxException.Invalid($"There's no folder or file {full}.");
         }
 
         var temporary = Directory.CreateTempSubdirectory("sfx-package-").FullName;
@@ -59,12 +59,12 @@ public sealed class LocalPackage : IDisposable
             }
             catch (InvalidDataException ex)
             {
-                throw new RefusedException($"{Path.GetFileName(full)} isn't a package folder, an .sfpkg or a .zip file.", inner: ex);
+                throw SfxException.Invalid($"{Path.GetFileName(full)} isn't a package folder, an .sfpkg or a .zip file.", ex);
             }
             catch (IOException ex)
             {
                 // Among others, an entry that would land outside the folder it's extracted to.
-                throw new RefusedException($"{Path.GetFileName(full)} can't be extracted: {ex.Message}", inner: ex);
+                throw SfxException.Invalid($"{Path.GetFileName(full)} can't be extracted: {ex.Message}", ex);
             }
             var (name, version) = ReadManifestIn(temporary, full);
             return new LocalPackage(temporary, name, version, temporary);
@@ -76,7 +76,7 @@ public sealed class LocalPackage : IDisposable
         }
     }
 
-    /// <summary>The type name and version an application manifest declares; a <see cref="RefusedException"/> when it doesn't.</summary>
+    /// <summary>The type name and version an application manifest declares; a <see cref="SfxException"/> when it doesn't.</summary>
     /// <param name="source">Where the manifest came from, for the message.</param>
     public static (string TypeName, string TypeVersion) ReadManifest(string manifest, string source)
     {
@@ -87,13 +87,13 @@ public sealed class LocalPackage : IDisposable
         }
         catch (XmlException ex)
         {
-            throw new RefusedException($"The {ManifestFile} in {source} isn't valid XML: {ex.Message}", inner: ex);
+            throw SfxException.Invalid($"The {ManifestFile} in {source} isn't valid XML: {ex.Message}", ex);
         }
         var name = root?.Attribute("ApplicationTypeName")?.Value;
         var version = root?.Attribute("ApplicationTypeVersion")?.Value;
         if (root?.Name.LocalName != "ApplicationManifest" || string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(version))
         {
-            throw new RefusedException(
+            throw SfxException.Invalid(
                 $"The {ManifestFile} in {source} isn't an application manifest: it needs an ApplicationManifest element with ApplicationTypeName and ApplicationTypeVersion.");
         }
         return (name, version);
@@ -106,7 +106,7 @@ public sealed class LocalPackage : IDisposable
         {
             // A common slip: zipping the package folder rather than what's in it.
             var nested = Directory.EnumerateDirectories(folder).FirstOrDefault(d => File.Exists(Path.Combine(d, ManifestFile)));
-            throw new RefusedException(nested is null
+            throw SfxException.Invalid(nested is null
                 ? $"{source} has no {ManifestFile} at its root, so it isn't an application package."
                 : $"{source} has no {ManifestFile} at its root, but {Path.GetFileName(nested)}/ has one: use that folder, or package what's inside it.");
         }

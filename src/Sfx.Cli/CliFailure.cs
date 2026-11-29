@@ -1,3 +1,5 @@
+using Sfx.Core;
+
 namespace Sfx.Cli;
 
 /// <summary>What a scripting command exits with.</summary>
@@ -9,6 +11,14 @@ public static class ExitCode
     public const int Refused = 3;
     public const int Timeout = 4;
     public const int CannotConnect = 5;
+
+    public static int Of(ErrorKind kind) => kind switch
+    {
+        ErrorKind.Invalid or ErrorKind.Unsupported => Usage,
+        ErrorKind.Refused or ErrorKind.Conflict => Refused,
+        ErrorKind.Unavailable => Timeout,
+        _ => ClusterFailed,
+    };
 }
 
 /// <summary>Ends a scripting command with <paramref name="message"/> on stderr and <paramref name="exitCode"/>.</summary>

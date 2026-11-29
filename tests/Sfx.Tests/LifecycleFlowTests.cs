@@ -426,7 +426,7 @@ public class ApplicationUpgradeFormTests
     [Fact]
     public void Upgrading_with_no_other_version_provisioned_is_refused()
     {
-        var refused = Assert.Throws<RefusedException>(() => Views.UpgradeFields(State(V1), otherVersion: true));
+        var refused = Assert.Throws<SfxException>(() => Views.UpgradeFields(State(V1), otherVersion: true));
         Assert.Contains(":provision", refused.Message);
     }
 
@@ -435,7 +435,7 @@ public class ApplicationUpgradeFormTests
     {
         var fields = Views.UpgradeFields(State(V1, V2), otherVersion: false);
 
-        Assert.Contains("nothing to change", Assert.Throws<RefusedException>(() => _views.UpgradeOperation(State(V1, V2), fields)).Message);
+        Assert.Contains("nothing to change", Assert.Throws<SfxException>(() => _views.UpgradeOperation(State(V1, V2), fields)).Message);
     }
 
     [Fact]
@@ -474,7 +474,7 @@ public class ApplicationUpgradeFormTests
         var fields = Views.UpgradeFields(state, otherVersion: true);
         Field(fields, "param:A").Value = "y";
 
-        Assert.Throws<RefusedException>(() => _views.UpgradeOperation(state, fields));
+        Assert.Throws<SfxException>(() => _views.UpgradeOperation(state, fields));
     }
 
     [Fact]
@@ -500,9 +500,9 @@ public class ApplicationUpgradeFormTests
         Assert.True(policy?.ForceRestart);
         Assert.Equal(20, policy?.MaxPercentUnhealthyServices);
 
-        Assert.Contains("monitored", Assert.Throws<RefusedException>(() =>
+        Assert.Contains("monitored", Assert.Throws<SfxException>(() =>
             Views.ParsePolicy(Policy(false, ("healthCheckWait", "5m")), UpgradePlan.UnmonitoredAuto, cluster: false)).Message);
-        Assert.Contains("duration", Assert.Throws<RefusedException>(() =>
+        Assert.Contains("duration", Assert.Throws<SfxException>(() =>
             Views.ParsePolicy(Policy(false, ("upgradeTimeout", "soon")), UpgradePlan.MonitoredRollback, cluster: false)).Message);
         Assert.Equal(
             10,
@@ -644,7 +644,7 @@ public class ServiceFormTests
         Field(fields, "kind").Value = "Stateless";
         Field(fields, "count").Value = "0";
 
-        Assert.Throws<RefusedException>(() => _views.CreateServiceOperation(App, Types, fields));
+        Assert.Throws<SfxException>(() => _views.CreateServiceOperation(App, Types, fields));
 
         Field(fields, "count").Value = "-1";
         Assert.Contains("Size        an instance on every node", _views.CreateServiceOperation(App, Types, fields).Details!.Select(d => d.PlainText));
@@ -685,7 +685,7 @@ public class ServiceFormTests
     public void Settings_change_in_one_update_and_unchanged_is_refused()
     {
         var fields = Views.SettingFields(Stateful);
-        Assert.Throws<RefusedException>(() => _views.SettingsOperation(Data, Stateful, fields));
+        Assert.Throws<SfxException>(() => _views.SettingsOperation(Data, Stateful, fields));
 
         Field(fields, "count").Value = "5";
         Field(fields, "quorum-loss-wait").Value = "5m";
@@ -732,7 +732,7 @@ public class ClusterUpgradeFormTests
     {
         var fields = Views.ClusterUpgradeFields(Options);
         var start = new Views.ClusterUpgradeStart(Options, null);
-        Assert.Throws<RefusedException>(() => _views.ClusterUpgradeOperation("dev", start, fields));
+        Assert.Throws<SfxException>(() => _views.ClusterUpgradeOperation("dev", start, fields));
 
         fields.Single(f => f.Key == "code").Value = "10.1";
         var operation = _views.ClusterUpgradeOperation("dev", start, fields);

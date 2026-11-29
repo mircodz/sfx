@@ -96,10 +96,10 @@ public class UiHostTests
 
         var prod = Connected("prod-weu");
         host.Use(prod);
-        var ex = Assert.Throws<ActionException>(() => host.Expect(host.Current, From(dev.Id)));
-        Assert.Equal(409, ex.Status);
+        var ex = Assert.Throws<SfxException>(() => host.Expect(host.Current, From(dev.Id)));
+        Assert.Equal(409, WebServer.StatusOf(ex.Kind));
         Assert.Equal("This tab is on dev but sfx ui switched to prod-weu. Reload to continue.", ex.Message);
-        Assert.Equal(409, Assert.Throws<ActionException>(() => host.Expect(host.Current, From(null))).Status);
+        Assert.Equal(409, WebServer.StatusOf(Assert.Throws<SfxException>(() => host.Expect(host.Current, From(null))).Kind));
         host.Expect(host.Current, From(prod.Id));
     }
 
@@ -110,7 +110,7 @@ public class UiHostTests
         var before = host.Current;
         host.Use(Connected("dev"));
 
-        var ex = Assert.Throws<ActionException>(() => host.Expect(host.Current, From(before.Id)));
+        var ex = Assert.Throws<SfxException>(() => host.Expect(host.Current, From(before.Id)));
         Assert.Equal("sfx ui reconnected to dev since this tab loaded it. Reload to continue.", ex.Message);
     }
 
@@ -129,8 +129,8 @@ public class UiHostTests
     {
         var (host, _) = Host(Config);
 
-        var ex = Assert.Throws<ActionException>(() => host.Switch("nope"));
-        Assert.Equal(404, ex.Status);
+        var ex = Assert.Throws<SfxException>(() => host.Switch("nope"));
+        Assert.Equal(404, WebServer.StatusOf(ex.Kind));
     }
 
     [Fact]

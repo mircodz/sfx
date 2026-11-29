@@ -32,7 +32,7 @@ public sealed partial class UiSession
         {
             probe = OperationWatcher.For(this, actionId, target, inputs, DateTime.UtcNow);
         }
-        catch (ActionException)
+        catch (SfxException)
         {
             probe = null;
         }

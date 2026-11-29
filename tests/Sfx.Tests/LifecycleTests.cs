@@ -33,7 +33,7 @@ public class UpgradePlanTests
     {
         Assert.Same(UpgradePlan.UnmonitoredAuto, UpgradePlan.Find("unmonitored-auto"));
 
-        var ex = Assert.Throws<RefusedException>(() => UpgradePlan.Find("yolo"));
+        var ex = Assert.Throws<SfxException>(() => UpgradePlan.Find("yolo"));
         Assert.Equal("Unknown upgrade mode 'yolo'.", ex.Message);
     }
 
@@ -132,11 +132,11 @@ public class ApplicationLifecycleTests
     {
         var cluster = Shop();
 
-        var ex = await Assert.ThrowsAsync<RefusedException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             new ApplicationLifecycle(cluster.Client).UpgradeAsync("shop", new("3.0.0", UpgradePlan.MonitoredRollback), default));
 
         Assert.Equal("Version 3.0.0 of ShopType isn't provisioned.", ex.Message);
-        Assert.False(ex.Conflict);
+        Assert.Equal(ErrorKind.Invalid, ex.Kind);
         Assert.Empty(cluster.CallsTo("StartApplicationUpgradeAsync"));
     }
 
@@ -149,10 +149,10 @@ public class ApplicationLifecycleTests
             ["Counter_PartitionCount"] = "4",
         });
 
-        var ex = await Assert.ThrowsAsync<RefusedException>(() => new ApplicationLifecycle(cluster.Client).UpgradeAsync("shop", request, default));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => new ApplicationLifecycle(cluster.Client).UpgradeAsync("shop", request, default));
 
         Assert.StartsWith("Counter_PartitionCount sets how Counter is partitioned (PartitionCount)", ex.Message);
-        Assert.True(ex.Conflict);
+        Assert.Equal(ErrorKind.Conflict, ex.Kind);
     }
 
     [Fact]
@@ -164,10 +164,10 @@ public class ApplicationLifecycleTests
             ["Counter_TargetReplicaSetSize"] = "5",
         });
 
-        var ex = await Assert.ThrowsAsync<RefusedException>(() => new ApplicationLifecycle(cluster.Client).UpgradeAsync("shop", request, default));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => new ApplicationLifecycle(cluster.Client).UpgradeAsync("shop", request, default));
 
         Assert.EndsWith("(ClusterManager/EnableDefaultServicesUpgrade is off). Scale Counter instead.", ex.Message);
-        Assert.True(ex.Conflict);
+        Assert.Equal(ErrorKind.Conflict, ex.Kind);
     }
 
     [Fact]
@@ -190,7 +190,7 @@ public class ApplicationLifecycleTests
     {
         var request = new ApplicationUpgradeRequest("2.0.0", UpgradePlan.UnmonitoredAuto, Policy: new UpgradePolicy(HealthCheckWait: TimeSpan.FromSeconds(30)));
 
-        var ex = await Assert.ThrowsAsync<RefusedException>(() => new ApplicationLifecycle(Shop().Client).UpgradeAsync("shop", request, default));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => new ApplicationLifecycle(Shop().Client).UpgradeAsync("shop", request, default));
 
         Assert.Equal("Timeouts and health checks only apply to monitored upgrades.", ex.Message);
     }
@@ -212,11 +212,11 @@ public class ApplicationLifecycleTests
     {
         var defaults = new Dictionary<string, string> { ["A"] = "1" };
 
-        var unknown = Assert.Throws<RefusedException>(() =>
+        var unknown = Assert.Throws<SfxException>(() =>
             ApplicationLifecycle.MergeParameters(defaults, defaults, new Dictionary<string, string> { ["B"] = "2" }, [], "2.0"));
         Assert.Equal("Version 2.0 has no parameter 'B'.", unknown.Message);
 
-        var both = Assert.Throws<RefusedException>(() =>
+        var both = Assert.Throws<SfxException>(() =>
             ApplicationLifecycle.MergeParameters(defaults, defaults, new Dictionary<string, string> { ["A"] = "2" }, ["A"], "2.0"));
         Assert.Equal("'A' can't be both set and reset to its default.", both.Message);
     }
@@ -248,7 +248,7 @@ public class ApplicationLifecycleTests
         Assert.Equal("x=y", parameters["b"]);
         Assert.Equal("", parameters["c"]);
         Assert.Empty(ApplicationLifecycle.ParseParameters("  "));
-        Assert.Equal("'oops' isn't name=value.", Assert.Throws<RefusedException>(() => ApplicationLifecycle.ParseParameters("a=1; oops")).Message);
+        Assert.Equal("'oops' isn't name=value.", Assert.Throws<SfxException>(() => ApplicationLifecycle.ParseParameters("a=1; oops")).Message);
     }
 
     [Fact]
@@ -257,11 +257,11 @@ public class ApplicationLifecycleTests
         var cluster = Shop().OnCall("CreateApplicationAsync");
         var lifecycle = new ApplicationLifecycle(cluster.Client);
 
-        var ex = await Assert.ThrowsAsync<RefusedException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             lifecycle.CreateApplicationAsync("shop2", "ShopType", "2.0.0", new Dictionary<string, string> { ["Old"] = "x" }, default));
         Assert.Equal("ShopType 2.0.0 has no parameter 'Old'.", ex.Message);
 
-        var missing = await Assert.ThrowsAsync<RefusedException>(() =>
+        var missing = await Assert.ThrowsAsync<SfxException>(() =>
             lifecycle.CreateApplicationAsync("shop2", "ShopType", "9.0", new Dictionary<string, string>(), default));
         Assert.Equal("Version 9.0 of ShopType isn't provisioned.", missing.Message);
 
@@ -284,11 +284,11 @@ public class ApplicationLifecycleTests
             .OnCall("UnprovisionApplicationTypeAsync");
         var lifecycle = new ApplicationLifecycle(cluster.Client);
 
-        var ex = await Assert.ThrowsAsync<RefusedException>(() => lifecycle.UnprovisionAsync("ShopType", "1.0.0", default));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => lifecycle.UnprovisionAsync("ShopType", "1.0.0", default));
         Assert.Equal("ShopType 1.0.0 is still used by fabric:/a, fabric:/b. Upgrade or delete them first.", ex.Message);
-        Assert.True(ex.Conflict);
+        Assert.Equal(ErrorKind.Conflict, ex.Kind);
 
-        await Assert.ThrowsAsync<RefusedException>(() => lifecycle.UnprovisionAsync("ShopType", "2.0.0", default));
+        await Assert.ThrowsAsync<SfxException>(() => lifecycle.UnprovisionAsync("ShopType", "2.0.0", default));
         await lifecycle.UnprovisionAsync("ShopType", "3.0.0", default);
         var args = Assert.Single(cluster.CallsTo("UnprovisionApplicationTypeAsync"));
         Assert.Equal("ShopType", args[0]);
@@ -353,13 +353,13 @@ public class ApplicationLifecycleTests
             .OnCall("CreateServiceAsync");
         var lifecycle = new ApplicationLifecycle(cluster.Client);
 
-        var missing = await Assert.ThrowsAsync<RefusedException>(() => lifecycle.CreateServiceAsync("shop", new("Web", "WebType", false, 1), default));
+        var missing = await Assert.ThrowsAsync<SfxException>(() => lifecycle.CreateServiceAsync("shop", new("Web", "WebType", false, 1), default));
         Assert.Equal("ShopType 1.0.0 has no service type WebType.", missing.Message);
 
-        var kind = await Assert.ThrowsAsync<RefusedException>(() => lifecycle.CreateServiceAsync("shop", new("Counter2", "CounterType", false, 1), default));
+        var kind = await Assert.ThrowsAsync<SfxException>(() => lifecycle.CreateServiceAsync("shop", new("Counter2", "CounterType", false, 1), default));
         Assert.Equal("CounterType is a stateful service type.", kind.Message);
 
-        var count = await Assert.ThrowsAsync<RefusedException>(() => lifecycle.CreateServiceAsync("shop", new("Counter2", "CounterType", true, 0), default));
+        var count = await Assert.ThrowsAsync<SfxException>(() => lifecycle.CreateServiceAsync("shop", new("Counter2", "CounterType", true, 0), default));
         Assert.Equal("A stateful service needs at least 1 replica.", count.Message);
 
         await lifecycle.CreateServiceAsync("shop", new("Counter2", "CounterType", true, 3), default);
@@ -383,7 +383,7 @@ public class ApplicationLifecycleTests
         cluster.On(
             "GetApplicationUpgradeAsync",
             new ApplicationUpgradeProgressInfo(upgradeState: UpgradeState.RollingForwardInProgress, nextUpgradeDomain: "UD3"));
-        var ex = await Assert.ThrowsAsync<RefusedException>(() => new ApplicationLifecycle(cluster.Client).ResumeNextUpgradeDomainAsync("shop", default));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => new ApplicationLifecycle(cluster.Client).ResumeNextUpgradeDomainAsync("shop", default));
         Assert.Equal("The upgrade of fabric:/shop isn't waiting to start an upgrade domain.", ex.Message);
     }
 
@@ -393,7 +393,7 @@ public class ApplicationLifecycleTests
         var folder = LocalPackageTests.PackageFolder("ShopType", "1.0.0");
         try
         {
-            var ex = await Assert.ThrowsAsync<RefusedException>(() =>
+            var ex = await Assert.ThrowsAsync<SfxException>(() =>
                 new ApplicationLifecycle(Shop().Client).UploadAndProvisionAsync(folder, null, null, default));
             Assert.Equal("ShopType 1.0.0 is already provisioned. Unprovision it first, or give the package a new version.", ex.Message);
         }
@@ -517,7 +517,7 @@ public class LocalPackageTests
         {
             ZipFile.CreateFromDirectory(folder, file, CompressionLevel.Fastest, includeBaseDirectory: true);
 
-            var ex = Assert.Throws<RefusedException>(() => LocalPackage.Open(file));
+            var ex = Assert.Throws<SfxException>(() => LocalPackage.Open(file));
 
             Assert.Equal(
                 $"{file} has no ApplicationManifest.xml at its root, but {Path.GetFileName(folder)}/ has one: use that folder, or package what's inside it.",
@@ -539,13 +539,13 @@ public class LocalPackageTests
         {
             Assert.Equal(
                 $"{folder} has no ApplicationManifest.xml at its root, so it isn't an application package.",
-                Assert.Throws<RefusedException>(() => LocalPackage.Open(folder)).Message);
+                Assert.Throws<SfxException>(() => LocalPackage.Open(folder)).Message);
 
             File.WriteAllText(file, "not a zip");
-            Assert.Equal("notes.zip isn't a package folder, an .sfpkg or a .zip file.", Assert.Throws<RefusedException>(() => LocalPackage.Open(file)).Message);
+            Assert.Equal("notes.zip isn't a package folder, an .sfpkg or a .zip file.", Assert.Throws<SfxException>(() => LocalPackage.Open(file)).Message);
 
             var missing = Path.Combine(folder, "nothing");
-            Assert.Equal($"There's no folder or file {missing}.", Assert.Throws<RefusedException>(() => LocalPackage.Open(missing)).Message);
+            Assert.Equal($"There's no folder or file {missing}.", Assert.Throws<SfxException>(() => LocalPackage.Open(missing)).Message);
         }
         finally
         {
@@ -556,9 +556,9 @@ public class LocalPackageTests
     [Fact]
     public void Refuses_a_manifest_without_type_and_version()
     {
-        Assert.Contains("isn't an application manifest", Assert.Throws<RefusedException>(() =>
+        Assert.Contains("isn't an application manifest", Assert.Throws<SfxException>(() =>
             LocalPackage.ReadManifest("<ApplicationManifest ApplicationTypeName=\"A\" />", "here")).Message);
-        Assert.Contains("isn't valid XML", Assert.Throws<RefusedException>(() => LocalPackage.ReadManifest("<oops", "here")).Message);
+        Assert.Contains("isn't valid XML", Assert.Throws<SfxException>(() => LocalPackage.ReadManifest("<oops", "here")).Message);
         Assert.Equal(("A", "1"), LocalPackage.ReadManifest(Manifest("A", "1"), "here"));
     }
 }

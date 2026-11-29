@@ -98,7 +98,7 @@ internal static class LifecycleActions
                 var settings = ServiceSettings.Read(description);
                 var changes = ServiceSettings.Changes(new ServiceSettingSet(description is StatefulServiceDescription, settings), i.Values);
                 return changes.Count == 0
-                    ? throw new ActionException("Nothing to change: every value is what the service has now.")
+                    ? throw SfxException.Invalid("Nothing to change: every value is what the service has now.")
                     : ServiceSettings.Describe(t["name"], settings, changes);
             }),
 
@@ -110,7 +110,7 @@ internal static class LifecycleActions
             "Change plan",
             Risk.Confirm,
             (t, i) => t.Optional("plan") == i["plan"]
-                ? throw new ActionException($"The upgrade of {t["name"]} already runs {UpgradePlan.Find(i["plan"]).Title.ToLowerInvariant()}.")
+                ? throw SfxException.Invalid($"The upgrade of {t["name"]} already runs {UpgradePlan.Find(i["plan"]).Title.ToLowerInvariant()}.")
                 : $"Switch the upgrade of {t["name"]} to {UpgradePlan.Find(i["plan"]).Title.ToLowerInvariant()}",
             (s, t, i, ct) => t["kind"] == "cluster"
                 ? s.ClusterUpgrades.ChangePlanAsync(UpgradePlan.Find(i["plan"]), ct)
@@ -194,7 +194,7 @@ internal static class LifecycleActions
         var name = ServiceName(application["name"], inputs["name"]);
         if (name.TrimEnd('/') == application["name"])
         {
-            throw new ActionException("Give the service a name.");
+            throw SfxException.Invalid("Give the service a name.");
         }
         var stateful = inputs["kind"] == nameof(ServiceKind.Stateful);
         return new NewService(name, inputs["type"], stateful, inputs.Int("count"), inputs.Int("partitions"), inputs.Optional("persisted") != "no");

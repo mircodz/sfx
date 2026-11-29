@@ -74,21 +74,13 @@ public static class WebServer
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
             {
             }
-            catch (ActionException ex)
+            catch (SfxException ex)
             {
-                await Error(context, ex.Status, ex.Message);
-            }
-            catch (RefusedException ex)
-            {
-                await Error(context, ex.Conflict ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest, ex.Message);
+                await Error(context, StatusOf(ex.Kind), ex.Message);
             }
             catch (BadHttpRequestException ex)
             {
                 await Error(context, StatusCodes.Status400BadRequest, ex.Message);
-            }
-            catch (NotFoundException ex)
-            {
-                await Error(context, StatusCodes.Status404NotFound, ex.Message);
             }
             catch (ServiceFabricException ex) when (ex.ErrorCode.ToString() is var code && (code.Contains("NOT_FOUND") || code.Contains("DOES_NOT_EXIST")))
             {
@@ -139,6 +131,17 @@ public static class WebServer
 
     private static bool IsLocalHost(string host) =>
         host is "localhost" or "127.0.0.1" or "[::1]" or "::1";
+
+    internal static int StatusOf(ErrorKind kind) => kind switch
+    {
+        ErrorKind.Invalid => StatusCodes.Status400BadRequest,
+        ErrorKind.NotFound => StatusCodes.Status404NotFound,
+        ErrorKind.Refused => StatusCodes.Status403Forbidden,
+        ErrorKind.Conflict => StatusCodes.Status409Conflict,
+        ErrorKind.Unavailable => StatusCodes.Status504GatewayTimeout,
+        ErrorKind.Unsupported => StatusCodes.Status415UnsupportedMediaType,
+        _ => StatusCodes.Status500InternalServerError,
+    };
 
     private static Task Error(HttpContext context, int status, string message)
     {

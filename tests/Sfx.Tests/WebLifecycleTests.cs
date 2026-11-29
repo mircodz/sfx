@@ -138,10 +138,10 @@ public sealed class WebLifecycleTests : IDisposable
             ["persisted"] = "yes",
         };
 
-        var unnamed = await Assert.ThrowsAsync<ActionException>(() => Run(session, create, Inputs("fabric:/shop/", "CounterType")));
+        var unnamed = await Assert.ThrowsAsync<SfxException>(() => Run(session, create, Inputs("fabric:/shop/", "CounterType")));
         Assert.Equal("Give the service a name.", unnamed.Message);
-        var other = await Assert.ThrowsAsync<ActionException>(() => Run(session, create, Inputs("Counter", "OtherType")));
-        Assert.Equal(400, other.Status);
+        var other = await Assert.ThrowsAsync<SfxException>(() => Run(session, create, Inputs("Counter", "OtherType")));
+        Assert.Equal(400, WebServer.StatusOf(other.Kind));
     }
 
     [Fact]
@@ -198,9 +198,9 @@ public sealed class WebLifecycleTests : IDisposable
     {
         var (cluster, session, action) = Settings();
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() => Run(session, action, new() { [key] = value }));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => Run(session, action, new() { [key] = value }));
 
-        Assert.Equal(400, ex.Status);
+        Assert.Equal(400, WebServer.StatusOf(ex.Kind));
         Assert.StartsWith(message, ex.Message);
         Assert.Empty(cluster.CallsTo("UpdateServiceAsync"));
         Assert.Empty(session.GetOperations());
@@ -280,7 +280,7 @@ public sealed class WebLifecycleTests : IDisposable
         var session = Session();
         var change = Api.UpgradeActions(session, Upgrade("RollingForwardPending")).Single(a => a.Id == "change-upgrade-plan");
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() => Run(session, change, new() { ["plan"] = "monitored-manual" }));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => Run(session, change, new() { ["plan"] = "monitored-manual" }));
 
         Assert.Equal("The upgrade of fabric:/shop already runs monitored, stop on failure.", ex.Message);
     }
@@ -492,8 +492,8 @@ public sealed class WebLifecycleTests : IDisposable
     [InlineData("a/<b>")]
     public void Upload_paths_outside_the_package_are_refused(string fileName)
     {
-        var ex = Assert.Throws<ActionException>(() => PackageUpload.RelativePath(fileName));
-        Assert.Equal(400, ex.Status);
+        var ex = Assert.Throws<SfxException>(() => PackageUpload.RelativePath(fileName));
+        Assert.Equal(400, WebServer.StatusOf(ex.Kind));
     }
 
     [Fact]
@@ -569,13 +569,13 @@ public sealed class WebLifecycleTests : IDisposable
         Directory.CreateDirectory(files);
         var (saved, _) = await ReceiveAsync(files, ("files", "MyAppPkg/Code/app.dll", "x"));
 
-        var ex = Assert.Throws<ActionException>(() => ApiImageStore.Open(files, saved));
+        var ex = Assert.Throws<SfxException>(() => ApiImageStore.Open(files, saved));
 
-        Assert.Equal(400, ex.Status);
+        Assert.Equal(400, WebServer.StatusOf(ex.Kind));
         Assert.Equal("MyAppPkg has no ApplicationManifest.xml at its root, so it isn't an application package.", ex.Message);
         Assert.Equal(
             "Choose a package to upload: a package folder, or an .sfpkg or .zip file.",
-            Assert.Throws<ActionException>(() => ApiImageStore.Open(files, [])).Message);
+            Assert.Throws<SfxException>(() => ApiImageStore.Open(files, [])).Message);
     }
 
     [Fact]
@@ -584,9 +584,9 @@ public sealed class WebLifecycleTests : IDisposable
         var files = Path.Combine(_scratch, "files");
         Directory.CreateDirectory(files);
 
-        await Assert.ThrowsAsync<ActionException>(() => ReceiveAsync(files, ("files", "../escape.txt", "x")));
+        await Assert.ThrowsAsync<SfxException>(() => ReceiveAsync(files, ("files", "../escape.txt", "x")));
         Assert.False(File.Exists(Path.Combine(_scratch, "escape.txt")));
-        var twice = await Assert.ThrowsAsync<ActionException>(() => ReceiveAsync(files, ("files", "P/a.txt", "1"), ("files", "P/a.txt", "2")));
+        var twice = await Assert.ThrowsAsync<SfxException>(() => ReceiveAsync(files, ("files", "P/a.txt", "1"), ("files", "P/a.txt", "2")));
         Assert.Equal("'P/a.txt' is in the upload twice.", twice.Message);
     }
 
@@ -598,11 +598,11 @@ public sealed class WebLifecycleTests : IDisposable
         var bytes = await form.ReadAsByteArrayAsync();
         using var body = new MemoryStream(bytes, 0, bytes.Length / 2);
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             ApiImageStore.ReceiveAsync(new MultipartReader(boundary, body), Path.Combine(_scratch, "files"), default));
 
         Assert.StartsWith("Couldn't receive 'P/a.txt': ", ex.Message);
-        Assert.Equal(500, ex.Status);
+        Assert.Equal(500, WebServer.StatusOf(ex.Kind));
     }
 
     [Theory]
@@ -616,14 +616,14 @@ public sealed class WebLifecycleTests : IDisposable
     [InlineData("a/../b")]
     [InlineData("a//b")]
     public void Uploads_to_reserved_or_odd_store_paths_are_refused(string given) =>
-        Assert.Throws<ActionException>(() => ApiImageStore.StorePath(given, "x"));
+        Assert.Throws<SfxException>(() => ApiImageStore.StorePath(given, "x"));
 
     [Fact]
     public async Task Read_only_sessions_cannot_upload()
     {
-        var ex = await Assert.ThrowsAsync<ActionException>(() => ApiImageStore.UploadAsync(Session(readOnly: true), new DefaultHttpContext()));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => ApiImageStore.UploadAsync(Session(readOnly: true), new DefaultHttpContext()));
 
-        Assert.Equal(403, ex.Status);
+        Assert.Equal(403, WebServer.StatusOf(ex.Kind));
         Assert.Equal("This context is read-only.", ex.Message);
     }
 
@@ -633,8 +633,8 @@ public sealed class WebLifecycleTests : IDisposable
         var context = new DefaultHttpContext();
         context.Request.ContentType = "application/json";
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() => ApiImageStore.UploadAsync(Session(), context));
-        Assert.Equal(415, ex.Status);
+        var ex = await Assert.ThrowsAsync<SfxException>(() => ApiImageStore.UploadAsync(Session(), context));
+        Assert.Equal(415, WebServer.StatusOf(ex.Kind));
     }
 
     [Fact]

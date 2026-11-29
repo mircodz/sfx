@@ -112,7 +112,8 @@ public static class Scripting
     {
         CliFailure f => (f.Message, f.Code),
         AuthConfigurationException or FormatException => (ex.Message, ExitCode.Usage),
-        ActionException or ServiceFabricException => (ex.Message, ExitCode.ClusterFailed),
+        SfxException e => (e.Message, ExitCode.Of(e.Kind)),
+        ServiceFabricException => (ex.Message, ExitCode.ClusterFailed),
         OperationCanceledException or TimeoutException => ($"the cluster didn't answer: {ClusterConnector.Describe(ex)}", ExitCode.ClusterFailed),
         _ => (ex.GetBaseException().Message, ExitCode.ClusterFailed),
     };

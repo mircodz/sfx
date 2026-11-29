@@ -1,3 +1,5 @@
+using Sfx.Core;
+
 namespace Sfx.Web;
 
 /// <summary>Turns the file names the browser sends into paths inside the package.</summary>
@@ -12,20 +14,20 @@ internal static class PackageUpload
         var name = (fileName ?? "").Replace('\\', '/').Trim();
         if (name.Length == 0)
         {
-            throw new ActionException("Every file in the upload needs a name.");
+            throw SfxException.Invalid("Every file in the upload needs a name.");
         }
         if (name.StartsWith('/') || Path.IsPathRooted(name) || (name.Length >= 2 && name[1] == ':'))
         {
-            throw new ActionException($"'{name}' isn't a path inside the package: it's absolute.");
+            throw SfxException.Invalid($"'{name}' isn't a path inside the package: it's absolute.");
         }
         var parts = name.Split('/', StringSplitOptions.RemoveEmptyEntries).Where(p => p != ".").ToList();
         if (parts.Any(p => p == ".."))
         {
-            throw new ActionException($"'{name}' isn't a path inside the package: it has '..' in it.");
+            throw SfxException.Invalid($"'{name}' isn't a path inside the package: it has '..' in it.");
         }
         if (parts.Count == 0 || parts.Any(p => p.Trim().Length == 0 || p.IndexOfAny(Invalid) >= 0 || p.Contains(':')))
         {
-            throw new ActionException($"'{name}' isn't a file name sfx can save.");
+            throw SfxException.Invalid($"'{name}' isn't a file name sfx can save.");
         }
         return string.Join('/', parts);
     }

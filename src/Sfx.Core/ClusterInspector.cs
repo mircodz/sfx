@@ -14,9 +14,6 @@ public static class HealthFilter
     public const int WarningOrError = 4 | 8;
 }
 
-/// <summary>The entity asked about isn't on the cluster; the message says which, in plain words.</summary>
-public sealed class NotFoundException(string message, Exception? inner = null) : Exception(message, inner);
-
 /// <summary>Fetches the details of one entity: its info, health, manifests, load and upgrade state.</summary>
 public sealed class ClusterInspector(IServiceFabricClient client)
 {
@@ -188,17 +185,17 @@ public sealed class ClusterInspector(IServiceFabricClient client)
 
     /// <summary>
     /// The cluster answers a lookup of something that isn't there with nothing at all (HTTP 204) or with a not-found
-    /// error, depending on the query; both become a <see cref="NotFoundException"/> saying what's missing.
+    /// error, depending on the query; both become a not-found <see cref="SfxException"/> saying what's missing.
     /// </summary>
     internal static async Task<T> Required<T>(Func<Task<T?>> query, string missing) where T : class
     {
         try
         {
-            return await query() ?? throw new NotFoundException(missing);
+            return await query() ?? throw SfxException.NotFound(missing);
         }
         catch (ServiceFabricException ex) when (ClusterQueries.IsGone(ex))
         {
-            throw new NotFoundException(missing, ex);
+            throw SfxException.NotFound(missing, ex);
         }
     }
 

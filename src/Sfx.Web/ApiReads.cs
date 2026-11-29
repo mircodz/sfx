@@ -6,7 +6,7 @@ namespace Sfx.Web;
 
 /// <summary>
 /// What the browser's read endpoints return, as methods <see cref="Api"/> maps and the scripting CLI calls, so both
-/// give the same data. Missing entities throw an <see cref="ActionException"/> with status 404, or whatever the
+/// give the same data. Missing entities throw an not-found <see cref="SfxException"/>, or whatever the
 /// cluster throws.
 /// </summary>
 internal static class ApiReads
@@ -37,7 +37,7 @@ internal static class ApiReads
     {
         var nodes = s.Queries.GetNodesAsync(ct);
         var node = (await nodes).FirstOrDefault(n => n.Name == name)
-            ?? throw new ActionException($"There's no node {name} on this cluster.", StatusCodes.Status404NotFound);
+            ?? throw SfxException.NotFound($"There's no node {name} on this cluster.");
         var health = s.Inspector.GetNodeHealthAsync(name, ct);
         var load = s.Inspector.GetNodeLoadAsync(name, ct);
         var capacities = s.GetDeclaredCapacitiesAsync(ct);
@@ -163,10 +163,10 @@ internal static class ApiReads
 
     public static async Task<PartitionDetailDto> PartitionAsync(UiSession s, string appId, string serviceId, string partitionId, CancellationToken ct)
     {
-        var id = new PartitionId(Guid.TryParse(partitionId, out var guid) ? guid : throw new ActionException("Not a partition id."));
+        var id = new PartitionId(Guid.TryParse(partitionId, out var guid) ? guid : throw SfxException.Invalid("Not a partition id."));
         var svc = Api.Service(await s.Inspector.GetServiceAsync(appId, serviceId, ct));
         var partition = (await s.Queries.GetPartitionsAsync(serviceId, ct)).FirstOrDefault(p => p.Id.ToString() == id.ToString())
-            ?? throw new ActionException($"There's no partition {partitionId} in {svc.Name}.", StatusCodes.Status404NotFound);
+            ?? throw SfxException.NotFound($"There's no partition {partitionId} in {svc.Name}.");
         var health = s.Inspector.GetPartitionHealthAsync(id, ct);
         var load = s.Inspector.GetPartitionLoadAsync(id, ct);
         var replicas = s.Queries.GetReplicasAsync(id, ct);

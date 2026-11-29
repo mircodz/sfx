@@ -86,18 +86,18 @@ public sealed partial class Views
         {
             case "node":
                 var node = (await queries.GetNodesAsync(cancellationToken)).FirstOrDefault(n => n.Name == entity.Id)
-                    ?? throw new RefusedException($"{entity.Name} isn't in the cluster any more");
+                    ?? throw SfxException.NotFound($"{entity.Name} isn't in the cluster any more");
                 return [DescribeNode(node)];
             case "application":
                 var app = await queries.GetApplicationAsync(entity.Id, cancellationToken)
-                    ?? throw new RefusedException($"{entity.Name} isn't in the cluster any more");
+                    ?? throw SfxException.NotFound($"{entity.Name} isn't in the cluster any more");
                 return [Services(app)];
             default:
                 var appId = entity.ApplicationId ?? ClusterQueries.SystemApplicationId;
                 var owner = await queries.GetApplicationAsync(appId, cancellationToken)
-                    ?? throw new RefusedException($"{entity.Name}'s application isn't in the cluster any more");
+                    ?? throw SfxException.NotFound($"{entity.Name}'s application isn't in the cluster any more");
                 var service = await queries.GetServiceAsync(appId, entity.Id, cancellationToken)
-                    ?? throw new RefusedException($"{entity.Name} isn't in the cluster any more");
+                    ?? throw SfxException.NotFound($"{entity.Name} isn't in the cluster any more");
                 var services = Services(owner);
                 services.Select(service.Id);
                 return [services, Partitions(service)];
@@ -151,7 +151,7 @@ public sealed partial class Views
             return [new Choice($"partition {partition}", "find it", () => host.Open($"finding partition {partition}", async ct =>
                 await Overview.FindPartitionAsync(partition, ct) is { } hit
                     ? PathTo(hit)
-                    : throw new RefusedException($"no partition {partition} in this cluster"), replace: true))];
+                    : throw SfxException.NotFound($"no partition {partition} in this cluster"), replace: true))];
         }
         return index is null
             ? []
@@ -178,7 +178,7 @@ public sealed partial class Views
         host.Open($"opening {name}", async ct =>
         {
             var node = (await queries.GetNodesAsync(ct)).FirstOrDefault(n => n.Name == name)
-                ?? throw new RefusedException($"no node named {name}");
+                ?? throw SfxException.NotFound($"no node named {name}");
             return [DescribeNode(node)];
         });
 }

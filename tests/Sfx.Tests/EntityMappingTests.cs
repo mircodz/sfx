@@ -116,9 +116,9 @@ public class EntityMappingTests
     [Fact]
     public async Task A_missing_entity_is_not_found()
     {
-        var empty = await Assert.ThrowsAsync<NotFoundException>(() =>
+        var empty = await Assert.ThrowsAsync<SfxException>(() =>
             ClusterInspector.Required<ApplicationInfo>(() => Task.FromResult<ApplicationInfo?>(null), "There's no application fabric:/x on this cluster."));
-        var gone = await Assert.ThrowsAsync<NotFoundException>(() => ClusterInspector.Required<ApplicationInfo>(
+        var gone = await Assert.ThrowsAsync<SfxException>(() => ClusterInspector.Required<ApplicationInfo>(
             () => throw new ServiceFabricException("Gone.", FabricErrorCodes.FABRIC_E_APPLICATION_NOT_FOUND, false),
             "There's no application fabric:/x on this cluster."));
 

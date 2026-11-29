@@ -52,16 +52,16 @@ public class ServiceSettingsTests
     {
         Assert.Equal(
             "Quorum loss wait must be a number of seconds, or a number with s, m, h or d (like 30s, 5m, 1h).",
-            Assert.Throws<RefusedException>(() => ServiceSettings.Parse(Setting("quorum-loss-wait"), "soon")).Message);
+            Assert.Throws<SfxException>(() => ServiceSettings.Parse(Setting("quorum-loss-wait"), "soon")).Message);
         Assert.Equal(
             "Target replicas must be a whole number of 1 or more.",
-            Assert.Throws<RefusedException>(() => ServiceSettings.Parse(Setting("count"), "0")).Message);
+            Assert.Throws<SfxException>(() => ServiceSettings.Parse(Setting("count"), "0")).Message);
         Assert.Equal(
             "Instances must be a whole number of 1 or more, or -1 for every node.",
-            Assert.Throws<RefusedException>(() => ServiceSettings.Parse(Setting("count", stateful: false), "0")).Message);
+            Assert.Throws<SfxException>(() => ServiceSettings.Parse(Setting("count", stateful: false), "0")).Message);
         Assert.Equal(
             "Min instance percentage must be a whole number from 0 to 100.",
-            Assert.Throws<RefusedException>(() => ServiceSettings.Parse(Setting("min-instance-percent", stateful: false), "101")).Message);
+            Assert.Throws<SfxException>(() => ServiceSettings.Parse(Setting("min-instance-percent", stateful: false), "101")).Message);
     }
 
     [Fact]
@@ -73,7 +73,7 @@ public class ServiceSettingsTests
         Assert.Equal("true", ServiceSettings.Parse(Setting("drop-source-on-move"), "TRUE"));
         Assert.StartsWith(
             "Default move cost must be one of: Zero, Low, Medium, High",
-            Assert.Throws<RefusedException>(() => ServiceSettings.Parse(moveCost, "huge")).Message);
+            Assert.Throws<SfxException>(() => ServiceSettings.Parse(moveCost, "huge")).Message);
     }
 
     [Fact]
@@ -154,15 +154,15 @@ public class ServiceSettingsTests
             ServiceSettings.Changes(current, new Dictionary<string, string> { ["count"] = "3", ["quorum-loss-wait"] = "5m", ["replica-restart-wait"] = "1m" }));
         Assert.Equal(
             "Min replicas (2) can't be more than target replicas (1).",
-            Assert.Throws<RefusedException>(() => ServiceSettings.Changes(current, new Dictionary<string, string> { ["count"] = "1" })).Message);
+            Assert.Throws<SfxException>(() => ServiceSettings.Changes(current, new Dictionary<string, string> { ["count"] = "1" })).Message);
         Assert.Equal(
             "A stateful service has no setting 'min-instances'.",
-            Assert.Throws<RefusedException>(() => ServiceSettings.Changes(current, new Dictionary<string, string> { ["min-instances"] = "1" })).Message);
+            Assert.Throws<SfxException>(() => ServiceSettings.Changes(current, new Dictionary<string, string> { ["min-instances"] = "1" })).Message);
 
         var stateless = new ServiceSettingSet(false, ServiceSettings.Read(Stateless()));
         Assert.Equal(
             "Min instances (2) can't be more than instances (1).",
-            Assert.Throws<RefusedException>(() => ServiceSettings.Changes(stateless, new Dictionary<string, string> { ["count"] = "1" })).Message);
+            Assert.Throws<SfxException>(() => ServiceSettings.Changes(stateless, new Dictionary<string, string> { ["count"] = "1" })).Message);
         Assert.Single(ServiceSettings.Changes(stateless, new Dictionary<string, string> { ["count"] = "-1" }));
     }
 

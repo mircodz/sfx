@@ -103,7 +103,7 @@ public class LifecycleIntegrationTests
 
             await lifecycle.CreateApplicationAsync(AppName, TypeName, "1.0.0", new Dictionary<string, string>(), ct);
             var app = await WaitForAppAsync(queries, a => a.Status == "Ready");
-            await Assert.ThrowsAsync<RefusedException>(() => lifecycle.UnprovisionAsync(TypeName, "1.0.0", ct));
+            await Assert.ThrowsAsync<SfxException>(() => lifecycle.UnprovisionAsync(TypeName, "1.0.0", ct));
 
             await lifecycle.CreateServiceAsync(app.Id, new NewService("Svc", ServiceTypeName, false, 1), ct);
             var service = Assert.Single(await queries.GetServicesAsync(app.Id, ct));
@@ -149,7 +149,7 @@ public class LifecycleIntegrationTests
             {
                 await store.DeleteAsync($"{TypeName}_{version}", ct);
             }
-            catch (Exception ex) when (ex is NotFoundException or Microsoft.ServiceFabric.Common.Exceptions.ServiceFabricException)
+            catch (Exception ex) when (ex is SfxException or Microsoft.ServiceFabric.Common.Exceptions.ServiceFabricException)
             {
             }
         }

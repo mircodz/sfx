@@ -815,7 +815,7 @@ internal sealed class Shell
             {
                 operation = review(fields);
             }
-            catch (Exception ex) when (ex is RefusedException or FormatException or InvalidOperationException or ArgumentException)
+            catch (Exception ex) when (ex is SfxException or FormatException or InvalidOperationException or ArgumentException)
             {
                 Error($"{title}: {ex.Message}");
                 ShowForm(session, title, fields, review, unchanged);

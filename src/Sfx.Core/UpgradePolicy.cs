@@ -69,11 +69,11 @@ public sealed record UpgradePolicy(
             : [(MaxPercentUnhealthyNodes is not null, ClusterOnly[0].Label), (MaxPercentUnhealthyApplications is not null, ClusterOnly[1].Label)];
         if (other.FirstOrDefault(o => o.Set) is { Set: true, Label: var label })
         {
-            throw new RefusedException($"{label} only applies to {(cluster ? "application" : "cluster")} upgrades.");
+            throw SfxException.Invalid($"{label} only applies to {(cluster ? "application" : "cluster")} upgrades.");
         }
         if (!monitored && (HasMonitoring || HasHealthPolicy || HasClusterHealthPolicy))
         {
-            throw new RefusedException("Timeouts and health checks only apply to monitored upgrades.");
+            throw SfxException.Invalid("Timeouts and health checks only apply to monitored upgrades.");
         }
     }
 
@@ -81,7 +81,7 @@ public sealed record UpgradePolicy(
     /// Reads a policy typed into a form, by field name: "healthCheckWait", "healthCheckStable", "healthCheckRetry",
     /// "upgradeDomainTimeout", "upgradeTimeout" and "replicaSetCheckTimeout" in whole seconds; "forceRestart" and
     /// "considerWarningAsError" as true or false; the "maxPercentUnhealthy…" limits as 0 to 100. A missing or empty
-    /// field leaves the cluster's default; null when none is set. Throws a <see cref="RefusedException"/> naming the field
+    /// field leaves the cluster's default; null when none is set. Throws a <see cref="SfxException"/> naming the field
     /// it can't read.
     /// </summary>
     /// <param name="monitored">Whether the upgrade is monitored; timeouts, health checks and limits mean nothing otherwise.</param>
@@ -97,27 +97,27 @@ public sealed record UpgradePolicy(
         {
             if (Field(name) is not null)
             {
-                throw new RefusedException($"{label} only applies to {(cluster ? "application" : "cluster")} upgrades.");
+                throw SfxException.Invalid($"{label} only applies to {(cluster ? "application" : "cluster")} upgrades.");
             }
         }
 
         TimeSpan? Seconds(string name, string label) =>
             Field(name) is not { } text ? null
             : uint.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ? TimeSpan.FromSeconds(seconds)
-            : throw new RefusedException($"{label} must be a whole number of seconds.");
+            : throw SfxException.Invalid($"{label} must be a whole number of seconds.");
 
         bool? Bool(string name, string label) => Field(name) switch
         {
             null => null,
             "true" => true,
             "false" => false,
-            _ => throw new RefusedException($"{label} must be true or false."),
+            _ => throw SfxException.Invalid($"{label} must be true or false."),
         };
 
         int? Percent(string name, string label) =>
             Field(name) is not { } text ? null
             : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var percent) && percent <= 100 ? percent
-            : throw new RefusedException($"{label} must be a percentage from 0 to 100.");
+            : throw SfxException.Invalid($"{label} must be a percentage from 0 to 100.");
 
         var policy = new UpgradePolicy(
             HealthCheckWait: Seconds("healthCheckWait", "Health check wait"),

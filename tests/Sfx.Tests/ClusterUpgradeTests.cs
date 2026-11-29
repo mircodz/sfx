@@ -119,8 +119,8 @@ public class ClusterUpgradeTests
             ["mode"] = "monitored-rollback",
         }, null, session.Sign("cluster.upgrade", target));
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() => WebActions.RunAsync(session, "cluster.upgrade", request, default));
-        Assert.Equal(409, ex.Status);
+        var ex = await Assert.ThrowsAsync<SfxException>(() => WebActions.RunAsync(session, "cluster.upgrade", request, default));
+        Assert.Equal(409, WebServer.StatusOf(ex.Kind));
     }
 
     [Fact]
@@ -129,13 +129,13 @@ public class ClusterUpgradeTests
         var session = new FakeCluster().Session();
         var action = WebActions.For(session, "cluster", Cluster("false")).Single(a => a.Id == "cluster.upgrade");
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() => WebActions.RunAsync(
+        var ex = await Assert.ThrowsAsync<SfxException>(() => WebActions.RunAsync(
             session,
             action.Id,
             new ActionRequest(new(action.Target), new() { ["codeVersion"] = "", ["mode"] = "monitored-rollback" }, null, action.Signature),
             default));
         Assert.Equal("Choose a code version, a config version or both.", ex.Message);
-        Assert.Equal(400, ex.Status);
+        Assert.Equal(400, WebServer.StatusOf(ex.Kind));
     }
 
     [Fact]
@@ -150,7 +150,7 @@ public class ClusterUpgradeTests
             ["policy.maxPercentUnhealthyServices"] = "10",
         };
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             WebActions.RunAsync(session, action.Id, new ActionRequest(new(action.Target), inputs, null, action.Signature), default));
         Assert.Equal("Max unhealthy services only applies to application upgrades.", ex.Message);
     }
@@ -179,7 +179,7 @@ public class ClusterUpgradeTests
     [Fact]
     public void Describing_needs_a_version()
     {
-        var ex = Assert.Throws<RefusedException>(() => ClusterUpgrades.Describe(null, " ", UpgradePlan.MonitoredRollback, customPolicy: false));
+        var ex = Assert.Throws<SfxException>(() => ClusterUpgrades.Describe(null, " ", UpgradePlan.MonitoredRollback, customPolicy: false));
 
         Assert.Equal("Choose a code version, a config version or both.", ex.Message);
     }
@@ -226,7 +226,7 @@ public class ClusterUpgradePolicyTests
     [InlineData("maxPercentUnhealthyApplications")]
     public void Cluster_limits_need_a_monitored_upgrade(string name)
     {
-        var ex = Assert.Throws<RefusedException>(() => UpgradePolicy.Parse(Inputs((name, "10")), monitored: false, cluster: true));
+        var ex = Assert.Throws<SfxException>(() => UpgradePolicy.Parse(Inputs((name, "10")), monitored: false, cluster: true));
 
         Assert.Equal("Timeouts and health checks only apply to monitored upgrades.", ex.Message);
     }
@@ -236,7 +236,7 @@ public class ClusterUpgradePolicyTests
     [InlineData("maxPercentUnhealthyApplications", "x", "Max unhealthy applications must be a percentage from 0 to 100.")]
     public void Names_the_cluster_limit_it_cannot_read(string name, string value, string message)
     {
-        var ex = Assert.Throws<RefusedException>(() => UpgradePolicy.Parse(Inputs((name, value)), monitored: true, cluster: true));
+        var ex = Assert.Throws<SfxException>(() => UpgradePolicy.Parse(Inputs((name, value)), monitored: true, cluster: true));
 
         Assert.Equal(message, ex.Message);
     }
@@ -246,7 +246,7 @@ public class ClusterUpgradePolicyTests
     [InlineData("maxPercentUnhealthyApplications", "Max unhealthy applications only applies to cluster upgrades.")]
     public void Cluster_limits_are_refused_for_an_application(string name, string message)
     {
-        var ex = Assert.Throws<RefusedException>(() => UpgradePolicy.Parse(Inputs((name, "10")), monitored: true));
+        var ex = Assert.Throws<SfxException>(() => UpgradePolicy.Parse(Inputs((name, "10")), monitored: true));
 
         Assert.Equal(message, ex.Message);
     }
@@ -258,7 +258,7 @@ public class ClusterUpgradePolicyTests
     [InlineData("maxPercentUnhealthyReplicasPerPartition", "Max unhealthy replicas per partition only applies to application upgrades.")]
     public void Application_limits_are_refused_for_the_cluster(string name, string message)
     {
-        var ex = Assert.Throws<RefusedException>(() => UpgradePolicy.Parse(Inputs((name, "10")), monitored: true, cluster: true));
+        var ex = Assert.Throws<SfxException>(() => UpgradePolicy.Parse(Inputs((name, "10")), monitored: true, cluster: true));
 
         Assert.Equal(message, ex.Message);
     }

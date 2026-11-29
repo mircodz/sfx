@@ -54,7 +54,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
     {
         var path = ImageStore.Normalize(imageStorePath);
         return path.Length == 0
-            ? throw new RefusedException("Give the image store path of the application package to provision.")
+            ? throw SfxException.Invalid("Give the image store path of the application package to provision.")
             : client.ApplicationTypes.ProvisionApplicationTypeAsync(
                 new ProvisionApplicationTypeDescription(path, async: true),
                 cancellationToken: cancellationToken);
@@ -76,10 +76,9 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         var existing = await _inspector.GetApplicationTypeVersionsAsync(package.TypeName, cancellationToken);
         if (existing.FirstOrDefault(t => t.Version == package.TypeVersion) is { } type)
         {
-            throw new RefusedException(
+            throw SfxException.Conflict(
                 $"{package.TypeName} {package.TypeVersion} is already {(type.Status == ApplicationTypeStatus.Provisioning ? "being provisioned" : "provisioned")}. " +
-                "Unprovision it first, or give the package a new version.",
-                conflict: true);
+                "Unprovision it first, or give the package a new version.");
         }
 
         var target = string.IsNullOrWhiteSpace(storePath) ? package.StorePath : ImageStore.Normalize(storePath);
@@ -97,9 +96,8 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
             .ToList();
         if (users.Count > 0)
         {
-            throw new RefusedException(
-                $"{typeName} {typeVersion} is still used by {string.Join(", ", users)}. Upgrade or delete {(users.Count == 1 ? "it" : "them")} first.",
-                conflict: true);
+            throw SfxException.Conflict(
+                $"{typeName} {typeVersion} is still used by {string.Join(", ", users)}. Upgrade or delete {(users.Count == 1 ? "it" : "them")} first.");
         }
         await client.ApplicationTypes.UnprovisionApplicationTypeAsync(
             typeName,
@@ -122,12 +120,12 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         var applicationName = FullName(name);
         if (applicationName.Length <= "fabric:/".Length)
         {
-            throw new RefusedException("Give the application a name.");
+            throw SfxException.Invalid("Give the application a name.");
         }
         var defaults = await DefaultsAsync(typeName, typeVersion, cancellationToken);
         if (parameters.Keys.FirstOrDefault(k => !defaults.ContainsKey(k)) is { } unknown)
         {
-            throw new RefusedException($"{typeName} {typeVersion} has no parameter '{unknown}'.");
+            throw SfxException.Invalid($"{typeName} {typeVersion} has no parameter '{unknown}'.");
         }
         await client.Applications.CreateApplicationAsync(
             new ApplicationDescription(new ApplicationName(applicationName), typeName, typeVersion, parameters),
@@ -159,7 +157,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         var name = current.Name?.ToString() ?? ClusterInspector.NameOf(applicationId);
         var versions = await _inspector.GetApplicationTypeVersionsAsync(current.TypeName, cancellationToken);
         var target = versions.FirstOrDefault(v => v.Version == version)
-            ?? throw new RefusedException($"Version {version} of {current.TypeName} isn't provisioned.");
+            ?? throw SfxException.Invalid($"Version {version} of {current.TypeName} isn't provisioned.");
 
         var today = current.Parameters ?? new Dictionary<string, string>();
         var targetDefaults = target.DefaultParameterList ?? new Dictionary<string, string>();
@@ -182,20 +180,18 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         {
             if (use.Partitioning)
             {
-                throw new RefusedException(
+                throw SfxException.Conflict(
                     $"{use.Parameter} sets how {use.Service} is partitioned ({use.Setting}), which can't change once the service exists. " +
-                    "Repartitioning means creating the service again.",
-                    conflict: true);
+                    "Repartitioning means creating the service again.");
             }
             if (!(enabled ??= await DefaultServicesUpgradeEnabledAsync(cancellationToken)))
             {
-                throw new RefusedException(
+                throw SfxException.Conflict(
                     $"{use.Parameter} sets the {use.Setting} of the default service {use.Service}, and this cluster doesn't let " +
                     "upgrades change default services (ClusterManager/EnableDefaultServicesUpgrade is off). " +
                     (use.Setting is "InstanceCount" or "TargetReplicaSetSize" or "MinReplicaSetSize"
                         ? $"Scale {use.Service} instead."
-                        : "Turn that setting on, or change the service directly."),
-                    conflict: true);
+                        : "Turn that setting on, or change the service directly."));
             }
         }
 
@@ -214,10 +210,9 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         }
         catch (Exception ex) when (DefaultServices.IsRefusal(ex))
         {
-            throw new RefusedException(
+            throw SfxException.Conflict(
                 $"The cluster refused: version {version} changes a default service, and this cluster doesn't let upgrades " +
                 "change default services (ClusterManager/EnableDefaultServicesUpgrade is off, see aka.ms/upgrade-defaultservices).",
-                conflict: true,
                 ex);
         }
     }
@@ -239,13 +234,13 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         var dropped = current.Keys.Where(k => !targetDefaults.ContainsKey(k)).ToList();
         foreach (var (name, value) in set)
         {
-            parameters[targetDefaults.ContainsKey(name) ? name : throw new RefusedException($"Version {version} has no parameter '{name}'.")] = value;
+            parameters[targetDefaults.ContainsKey(name) ? name : throw SfxException.Invalid($"Version {version} has no parameter '{name}'.")] = value;
         }
         foreach (var name in reset)
         {
             if (set.ContainsKey(name))
             {
-                throw new RefusedException($"'{name}' can't be both set and reset to its default.");
+                throw SfxException.Invalid($"'{name}' can't be both set and reset to its default.");
             }
             parameters.Remove(name);
         }
@@ -261,7 +256,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
             var equals = entry.IndexOf('=');
             if (equals <= 0)
             {
-                throw new RefusedException($"'{entry}' isn't name=value.");
+                throw SfxException.Invalid($"'{entry}' isn't name=value.");
             }
             parameters[entry[..equals].Trim()] = entry[(equals + 1)..].Trim();
         }
@@ -284,7 +279,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
     public async Task<string> ResumeNextUpgradeDomainAsync(string applicationId, CancellationToken cancellationToken)
     {
         var domain = await GetNextUpgradeDomainAsync(applicationId, cancellationToken)
-            ?? throw new RefusedException($"The upgrade of {ClusterInspector.NameOf(applicationId)} isn't waiting to start an upgrade domain.", conflict: true);
+            ?? throw SfxException.Conflict($"The upgrade of {ClusterInspector.NameOf(applicationId)} isn't waiting to start an upgrade domain.");
         await ResumeUpgradeAsync(applicationId, domain, cancellationToken);
         return domain;
     }
@@ -304,10 +299,10 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         var applicationName = application.Name?.ToString() ?? ClusterInspector.NameOf(applicationId);
         var types = await _queries.GetServiceTypesAsync(application.TypeName, application.TypeVersion, cancellationToken);
         var type = types.FirstOrDefault(t => t.Name == service.TypeName)
-            ?? throw new RefusedException($"{application.TypeName} {application.TypeVersion} has no service type {service.TypeName}.");
+            ?? throw SfxException.Invalid($"{application.TypeName} {application.TypeVersion} has no service type {service.TypeName}.");
         if (type.Stateful != service.Stateful)
         {
-            throw new RefusedException($"{type.Name} is a {(type.Stateful ? "stateful" : "stateless")} service type.");
+            throw SfxException.Invalid($"{type.Name} is a {(type.Stateful ? "stateful" : "stateless")} service type.");
         }
         await client.Services.CreateServiceAsync(applicationId, Description(applicationName, service), cancellationToken: cancellationToken);
     }
@@ -345,21 +340,21 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
     {
         if (string.IsNullOrWhiteSpace(service.Name) || service.Name.Trim() == "fabric:/")
         {
-            throw new RefusedException("Give the service a name.");
+            throw SfxException.Invalid("Give the service a name.");
         }
         if (string.IsNullOrWhiteSpace(service.TypeName))
         {
-            throw new RefusedException("Choose a service type.");
+            throw SfxException.Invalid("Choose a service type.");
         }
         if (service.Stateful ? service.Count < 1 : service.Count is 0 or < -1)
         {
-            throw new RefusedException(service.Stateful
+            throw SfxException.Invalid(service.Stateful
                 ? "A stateful service needs at least 1 replica."
                 : "A stateless service needs at least 1 instance, or -1 for one on every node.");
         }
         if (service.Partitions < 1)
         {
-            throw new RefusedException("A service needs at least 1 partition.");
+            throw SfxException.Invalid("A service needs at least 1 partition.");
         }
     }
 
@@ -367,7 +362,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
     {
         var versions = await _inspector.GetApplicationTypeVersionsAsync(typeName, cancellationToken);
         var type = versions.FirstOrDefault(v => v.Version == typeVersion)
-            ?? throw new RefusedException($"Version {typeVersion} of {typeName} isn't provisioned.");
+            ?? throw SfxException.Invalid($"Version {typeVersion} of {typeName} isn't provisioned.");
         return type.DefaultParameterList ?? new Dictionary<string, string>();
     }
 

@@ -30,7 +30,7 @@ internal static class Api
             host.Expect(s, http);
             if (s.ReadOnly)
             {
-                throw new ActionException("This context is read-only.", StatusCodes.Status403Forbidden);
+                throw SfxException.Refused("This context is read-only.");
             }
             s.Power = request.On;
             return await SessionInfoAsync(s, ct);
@@ -113,7 +113,7 @@ internal static class Api
             "/applications/{appId}/services/{serviceId}/partitions/{partitionId}/raw",
             async (UiSession s, string appId, string serviceId, string partitionId, CancellationToken ct) =>
                 Raw(await s.Inspector.GetPartitionAsync(
-                    new PartitionId(Guid.TryParse(partitionId, out var g) ? g : throw new ActionException("Not a partition id.")),
+                    new PartitionId(Guid.TryParse(partitionId, out var g) ? g : throw SfxException.Invalid("Not a partition id.")),
                     ct)));
 
         api.MapGet("/activity", (UiSession s) => ApiReads.Activity(s));
@@ -199,7 +199,7 @@ internal static class Api
     {
         if (appId == ClusterQueries.SystemApplicationId)
         {
-            throw new ActionException("System services have no application or service manifest; see the cluster manifest.", StatusCodes.Status404NotFound);
+            throw SfxException.NotFound("System services have no application or service manifest; see the cluster manifest.");
         }
     }
 

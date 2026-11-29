@@ -33,7 +33,7 @@ public sealed class ClusterOperations(IServiceFabricClient client)
             "ActiveAuxiliary" or "IdleAuxiliary" or "PrimaryAuxiliary" =>
                 client.Partitions.MoveAuxiliaryReplicaAsync(serviceId, partition, current, to, ignoreConstraints, cancellationToken: cancellationToken),
             "Instance" => client.Partitions.MoveInstanceAsync(serviceId, partition, current, to, ignoreConstraints, cancellationToken: cancellationToken),
-            _ => throw new InvalidOperationException($"A replica in role '{role}' can't be moved."),
+            _ => throw SfxException.Conflict($"A replica in role '{role}' can't be moved."),
         };
     }
 
