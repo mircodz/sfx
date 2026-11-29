@@ -348,7 +348,7 @@ public static class Catalogue
                 ? s.Operations.ResumeClusterUpgradeAsync(t["nextDomain"], ct)
                 : s.Operations.ResumeApplicationUpgradeAsync(t["applicationId"], t["nextDomain"], ct),
             Applies: t => t["state"] == nameof(UpgradeState.RollingForwardPending) && t["nextDomain"].Length > 0,
-            Follow: (s, t, _, _) => async ct => Forward(await UpgradeAsync(s, t, ct))),
+            Follow: (s, t, _, _) => async ct => Settle.UpgradeOutcome(await UpgradeAsync(s, t, ct))),
 
         new(
             "upgrade.rollback",
@@ -505,16 +505,23 @@ public static class Catalogue
                 return previous;
             }
             var partitions = await s.Queries.GetPartitionsAsync(target["serviceId"], ct);
-            var counts = await Bounded.SelectAsync(partitions, async p =>
-            {
-                var replicas = await s.Queries.GetReplicasAsync(p.Id, ct);
-                return (p.Status, replicas.Count(r => r.Status == nameof(ReplicaStatus.Ready) && CountedRoles.Contains(r.Role)));
-            });
+            var counts = await ReadyCountsAsync(s, partitions, ct);
             next = DateTime.UtcNow + TimeSpan.FromSeconds(Math.Max(3, partitions.Count / 100.0));
             last = Settle.Scale(inputs.Int("count"), counts, target["kind"] == nameof(ServiceKind.Stateful));
             return last.Value;
         };
     }
+
+    /// <summary>Per partition: its status and how many of its replicas or instances are ready, as <see cref="Settle.Scale"/> takes them.</summary>
+    public static async Task<IReadOnlyList<(string Status, int Ready)>> ReadyCountsAsync(
+        ActionSession s,
+        IReadOnlyList<PartitionRow> partitions,
+        CancellationToken ct) =>
+        await Bounded.SelectAsync(partitions, async p =>
+        {
+            var replicas = await s.Queries.GetReplicasAsync(p.Id, ct);
+            return (p.Status, replicas.Count(r => r.Status == nameof(ReplicaStatus.Ready) && CountedRoles.Contains(r.Role)));
+        });
 
     private static Probe NodeReaches(ActionSession s, string node, string expected) => async ct =>
         Settle.NodeStatus(expected, (await s.Inspector.GetNodeAsync(node, ct)).NodeStatus?.ToString() ?? "");
@@ -527,15 +534,6 @@ public static class Catalogue
     /// <summary>The upgrade started at <paramref name="started"/>, once the cluster reports it (<paramref name="matches"/> the request).</summary>
     private static (OperationPhase Phase, string Detail) Forward(UpgradeReport report, bool matches, DateTime started) =>
         matches && Settle.IsThisUpgrade(new UpgradeRow("", "", null, "", report).StartedUtc, started)
-            ? Forward(report)
+            ? Settle.UpgradeOutcome(report)
             : (OperationPhase.Running, "Waiting for the upgrade to start.");
-
-    private static (OperationPhase Phase, string Detail) Forward(UpgradeReport report) =>
-        Settle.UpgradeOutcome(
-            report.State,
-            report.FailureReason,
-            report.CurrentDomain,
-            report.NextDomain,
-            report.Domains.Count(d => d.State == nameof(UpgradeDomainState.Completed)),
-            report.Domains.Count);
 }

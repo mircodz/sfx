@@ -37,7 +37,7 @@ public static class LifecycleActions
             Applies: t => t["status"] == nameof(ApplicationTypeStatus.Available),
             Inputs: t =>
             [
-                new("name", "Name", "text", Default: "fabric:/"),
+                new("name", "Name", "text", Default: "fabric:/", Required: true),
                 .. Defaults(t).Select(kv => new ActionInputDto(ParameterPrefix + kv.Key, kv.Key, "text", Default: kv.Value)),
             ],
             Form: true,
@@ -77,7 +77,7 @@ public static class LifecycleActions
                 var stateful = types.FirstOrDefault().Stateful;
                 return
                 [
-                    new("name", "Name", "text", Default: t["name"] + "/"),
+                    new("name", "Name", "text", Default: t["name"] + "/", Required: true),
                     new(
                         "type",
                         "Service type",
@@ -106,6 +106,7 @@ public static class LifecycleActions
             (s, t, i, ct) => s.ServiceSettings.UpdateAsync(t["serviceId"], i.Values, ct),
             "Takes effect right away; changing counts adds or removes replicas.",
             Applies: t => t["applicationId"] != ClusterQueries.SystemApplicationId,
+            Inputs: t => ServiceSettings.Keys(t["kind"] == nameof(ServiceKind.Stateful)).Select(k => new ActionInputDto(k, k, "text")).ToList(),
             Form: true,
             Prepare: async (s, t, i, ct) =>
             {

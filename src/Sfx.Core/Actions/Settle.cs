@@ -92,6 +92,16 @@ public static class Settle
         _ => (Running, $"UD {(currentDomain.Length > 0 ? currentDomain : "-")}, {domainsDone} of {domains} domains done."),
     };
 
+    /// <summary>An upgrade going forward, as its report says.</summary>
+    public static (OperationPhase Phase, string Detail) UpgradeOutcome(UpgradeReport report) =>
+        UpgradeOutcome(
+            report.State,
+            report.FailureReason,
+            report.CurrentDomain,
+            report.NextDomain,
+            report.Domains.Count(d => d.State == "Completed"),
+            report.Domains.Count);
+
     /// <summary>An upgrade rolling back: done once it's back on the previous version.</summary>
     public static (OperationPhase Phase, string Detail) RollbackOutcome(string state, string failureReason, string currentDomain) => state switch
     {

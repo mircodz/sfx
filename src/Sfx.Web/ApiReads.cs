@@ -242,7 +242,7 @@ internal static class ApiReads
     /// <summary>The action log's last 200 entries, newest first.</summary>
     public static IReadOnlyList<ActivityDto> Activity(UiSession s) => s.ReadLog(200)
         .Reverse()
-        .Select(e => new ActivityDto(e.Time, e.User, e.Context, e.Action, e.Outcome, e.Succeeded))
+        .Select(e => new ActivityDto(e.Time, e.User, e.Context, e.Action, e.Outcome, e.Succeeded, e.Via))
         .ToList();
 
     /// <summary>A folder of the image store; the root also has the store's usage and which folders hold packages.</summary>

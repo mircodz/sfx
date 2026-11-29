@@ -1,0 +1,88 @@
+using Microsoft.ServiceFabric.Common;
+using Sfx.Core;
+using Sfx.Core.Actions;
+
+namespace Sfx.Tests;
+
+/// <summary>The runner's dry run and how a caller waits for what it started.</summary>
+public sealed class ActionRunnerTests
+{
+    private static Args UpNode => new(new Dictionary<string, string> { ["node"] = "_Node_1", ["status"] = "Up" });
+
+    private static Args Restart => new(new Dictionary<string, string> { ["intent"] = "Restart" });
+
+    private static NodeInfo Node(NodeStatus status) => new(name: new NodeName("_Node_1"), nodeStatus: status);
+
+    private static ActionSession Fast(FakeCluster cluster)
+    {
+        var session = cluster.Session();
+        session.FirstPoll = session.PollInterval = TimeSpan.FromMilliseconds(10);
+        return session;
+    }
+
+    [Fact]
+    public async Task Describing_checks_like_running_but_changes_and_logs_nothing()
+    {
+        var cluster = new FakeCluster();
+        var session = cluster.Session();
+        var runner = new ActionRunner(session);
+
+        var description = await runner.DescribeAsync("node.deactivate", UpNode, Restart, _ => { }, _ => true, default);
+        var refused = await Assert.ThrowsAsync<SfxException>(() => runner.DescribeAsync("node.activate", UpNode, Restart, _ => { }, _ => true, default));
+
+        Assert.Equal("Deactivate _Node_1 (restart)", description);
+        Assert.Equal(ErrorKind.Conflict, refused.Kind);
+        Assert.Empty(cluster.Calls);
+        Assert.Empty(session.ReadLog(10));
+        Assert.Empty(session.GetOperations());
+    }
+
+    [Fact]
+    public async Task Waits_for_a_followed_change_to_finish()
+    {
+        var status = NodeStatus.Disabling;
+        var cluster = new FakeCluster().OnCall("DisableNodeAsync", _ => status = NodeStatus.Disabled).On("GetNodeInfoAsync", _ => Node(status));
+        var session = Fast(cluster);
+
+        var started = await new ActionRunner(session).RunAsync("node.deactivate", UpNode, Restart, _ => { }, _ => true, default);
+        var finished = await session.WhenFinishedAsync(started, default);
+
+        Assert.Equal(OperationPhase.Running, started.Phase);
+        Assert.Equal((OperationPhase.Done, "Node is Disabled."), (finished.Phase, finished.Detail));
+        Assert.NotNull(finished.Finished);
+        Assert.Equal(["ok", "done"], session.ReadLog(10).Select(e => e.Outcome));
+        Assert.Equal(finished, await session.WhenFinishedAsync(started, default));
+    }
+
+    [Fact]
+    public async Task A_change_that_takes_longer_than_the_follow_timeout_times_out()
+    {
+        var cluster = new FakeCluster().OnCall("DisableNodeAsync").On("GetNodeInfoAsync", _ => Node(NodeStatus.Disabling));
+        var session = Fast(cluster);
+        session.FollowTimeout = TimeSpan.FromMilliseconds(100);
+
+        var started = await new ActionRunner(session).RunAsync("node.deactivate", UpNode, Restart, _ => { }, _ => true, default);
+        var finished = await session.WhenFinishedAsync(started, default);
+
+        Assert.Equal(OperationPhase.TimedOut, finished.Phase);
+        Assert.Equal("Didn't finish within 1 second; check the cluster.", finished.Detail);
+    }
+
+    [Fact]
+    public void The_log_marks_the_front_end_that_asked_for_it()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"sfx-via-{Guid.NewGuid():N}.log");
+        try
+        {
+            new ActionLog(path).Append("dev", "http://dev/", "Restart replica 1", "ok");
+            new ActionLog(path, "sfx cli").Append("dev", "http://dev/", "Restart replica 2", "ok");
+
+            Assert.Equal([null, "sfx cli"], new ActionLog(path).ReadLast().Select(e => e.Via));
+            Assert.EndsWith("\tok\tsfx cli", File.ReadLines(path).Last());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}
