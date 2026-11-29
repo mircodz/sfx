@@ -122,6 +122,12 @@ internal sealed partial class Shell
                 app.Invalidate();
             }
         };
+        // Nothing a key or a message runs into ends the terminal: it's said, and the screen goes on.
+        app.OnError = ex =>
+        {
+            Error(ex.GetBaseException().Message);
+            return true;
+        };
         _navigator.OnNavigate = _ => OnNavigated();
 
         ShowRoot(_views.Nodes());

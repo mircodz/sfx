@@ -11,8 +11,6 @@ public static class LifecycleActions
     public const string DefaultPrefix = "default:";
     public const string ParameterPrefix = "param:";
 
-    private static readonly ActionChoice[] Plans = UpgradePlan.All.Select(p => new ActionChoice(p.Id, p.Title, p.Hint)).ToArray();
-
     private static readonly ActionChoice[] ServiceKinds =
     [
         new(nameof(ServiceKind.Stateful), "Stateful"),
@@ -127,15 +125,13 @@ public static class LifecycleActions
             "upgrade",
             "Change plan",
             Risk.Confirm,
-            (t, i) => t.Optional("plan") == i["plan"]
-                ? throw SfxException.Invalid($"The upgrade of {t["name"]} already runs {UpgradePlan.Find(i["plan"]).Title.ToLowerInvariant()}.")
-                : $"Switch the upgrade of {t["name"]} to {UpgradePlan.Find(i["plan"]).Title.ToLowerInvariant()}",
+            (t, i) => $"Switch the upgrade of {t["name"]} to {UpgradePlan.Find(i["plan"]).Title.ToLowerInvariant()}",
             (s, t, i, ct) => t["kind"] == "cluster"
                 ? s.ClusterUpgrades.ChangePlanAsync(UpgradePlan.Find(i["plan"]), ct)
                 : s.Lifecycle.ChangeUpgradePlanAsync(t["applicationId"], UpgradePlan.Find(i["plan"]), ct),
             "Applies from the next upgrade domain; manual plans wait to be resumed into each domain.",
             Applies: t => t["state"] is nameof(UpgradeState.RollingForwardInProgress) or nameof(UpgradeState.RollingForwardPending),
-            Inputs: t => [new("plan", "Plan", "choice", Plans, t.Optional("plan") ?? UpgradePlan.All[0].Id)],
+            Inputs: t => [new("plan", "Plan", "choice", OtherPlans(t), OtherPlans(t)[0].Value)],
             Follow: (s, t, i, _) => async ct =>
             {
                 var report = await Catalogue.UpgradeAsync(s, t, ct);
@@ -222,6 +218,9 @@ public static class LifecycleActions
         var stateful = inputs["kind"] == nameof(ServiceKind.Stateful);
         return new NewService(name, inputs["type"], stateful, inputs.Int("count"), inputs.Int("partitions"), inputs.Optional("persisted") != "no");
     }
+
+    private static ActionChoice[] OtherPlans(Args upgrade) =>
+        UpgradePlan.All.Where(p => p.Id != upgrade.Optional("plan")).Select(p => new ActionChoice(p.Id, p.Title, p.Hint)).ToArray();
 
     private static string DescribeService(Args application, Args inputs)
     {

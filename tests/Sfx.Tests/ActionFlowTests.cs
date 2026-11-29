@@ -311,6 +311,34 @@ public sealed class ActionFlowTests
     }
 
     [Fact]
+    public async Task A_new_plan_is_picked_from_the_others_than_the_one_it_runs()
+    {
+        var report = new UpgradeReport("RollingForwardPending", "Monitored", "2.0.0", "UD2", "", null, "None", "", "", [], "UD1", [], [], "Manual");
+        using var tui = new TuiHarness(Cluster());
+
+        await Run(tui, v => v.UpgradeActions(), "upgrade.change-plan", new UpgradeRow("fabric:/App", "application", "App", "1.0.0", report));
+        var palette = await tui.Dialog<CommandPalette>();
+        tui.Type("stop on failure");
+        await tui.Until(() => palette.Query == "stop on failure", "the query");
+        Assert.Null(await tui.Ui(() => palette.Selected));
+        tui.Type(new string('\x7f', "stop on failure".Length));
+        tui.Type("\r");
+
+        Assert.Equal("test: Switch the upgrade of fabric:/App to monitored, roll back on failure", (await tui.Dialog<ConfirmDialog>()).Headline);
+    }
+
+    [Fact]
+    public async Task Nothing_that_throws_on_the_screen_ends_it()
+    {
+        using var tui = new TuiHarness(Cluster());
+
+        tui.App.Post((Action)(() => throw new InvalidOperationException("boom")));
+
+        await tui.Message("boom");
+        Assert.True(await tui.Ui(() => true));
+    }
+
+    [Fact]
     public async Task Marked_rows_are_listed_and_a_destructive_batch_asks_to_type_how_many()
     {
         using var tui = new TuiHarness(Cluster());

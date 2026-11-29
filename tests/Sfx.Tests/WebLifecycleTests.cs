@@ -265,13 +265,14 @@ public sealed class WebLifecycleTests : IDisposable
     [InlineData("Monitored", "", "monitored-rollback")]
     [InlineData("UnmonitoredManual", "", "unmonitored-manual")]
     [InlineData("UnmonitoredAuto", "Rollback", "unmonitored-auto")]
-    public void The_current_plan_is_preselected(string mode, string onFailure, string plan)
+    public void The_current_plan_is_left_out_of_the_choices(string mode, string onFailure, string plan)
     {
         var change = Api.UpgradeActions(Session(), Upgrade("RollingForwardInProgress", mode, onFailure)).Single(a => a.Id == "upgrade.change-plan");
 
         var input = Assert.Single(change.Inputs);
-        Assert.Equal(("plan", "choice", plan), (input.Name, input.Kind, input.Default));
-        Assert.Equal(UpgradePlan.All.Select(p => p.Id), input.Choices!.Select(c => c.Value));
+        var others = UpgradePlan.All.Select(p => p.Id).Where(p => p != plan).ToList();
+        Assert.Equal(("plan", "choice", others[0]), (input.Name, input.Kind, input.Default));
+        Assert.Equal(others, input.Choices!.Select(c => c.Value));
         Assert.Equal(plan, Dto.Upgrade(Upgrade("RollingForwardInProgress", mode, onFailure), []).Plan);
     }
 
@@ -283,7 +284,8 @@ public sealed class WebLifecycleTests : IDisposable
 
         var ex = await Assert.ThrowsAsync<SfxException>(() => Run(session, change, new() { ["plan"] = "monitored-manual" }));
 
-        Assert.Equal("The upgrade of fabric:/shop already runs monitored, stop on failure.", ex.Message);
+        Assert.StartsWith("'Plan' must be one of: ", ex.Message);
+        Assert.DoesNotContain("Monitored, stop on failure", ex.Message);
     }
 
     [Fact]

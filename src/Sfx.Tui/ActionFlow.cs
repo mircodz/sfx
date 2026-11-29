@@ -233,39 +233,36 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
         Dialogs.Load(title, ct => ActionForms.LoadAsync(session, action, target, ct), Guard<ActionForm>(form => ShowForm(action, target, title, form)));
     }
 
-    /// <summary>
-    /// The form, then its review: the confirmation lists what changed, and no goes back to the form. Inputs the action
-    /// refuses are explained and the form opens again, as it was.
-    /// </summary>
+    /// <summary>The form, then its review: the confirmation lists what changed, and no goes back to the form, as it was.</summary>
     private void ShowForm(ActionDef action, Args target, string title, ActionForm form) =>
         Dialogs.Form(title, form.Fields, form.AllowUnchanged, Guard(() =>
-        {
-            void Back() => ShowForm(action, target, title, form);
-            try
-            {
-                Confirm(action, target, form.Inputs(), ActionForms.Changes(form.Fields), Back);
-            }
-            catch (SfxException ex)
-            {
-                Dialogs.Error($"{title}: {ex.Message}");
-                Back();
-            }
-        }));
+            Confirm(action, target, form.Inputs(), ActionForms.Changes(form.Fields), () => ShowForm(action, target, title, form))));
 
-    /// <summary>Asks before running: y/n, or typing <see cref="ActionDef.ConfirmText"/>; the headline starts with the context.</summary>
+    /// <summary>
+    /// Asks before running: y/n, or typing <see cref="ActionDef.ConfirmText"/>; the headline starts with the context.
+    /// Inputs the action refuses are explained, then <paramref name="back"/> asks again.
+    /// </summary>
     private void Confirm(ActionDef action, Args target, Dictionary<string, string> inputs, IReadOnlyList<StyledText> details, Action? back)
     {
-        if (action.Prepare is { } prepare)
+        try
         {
-            Dialogs.Load(
-                $"checking {Catalogue.EntityOf(action.Kind, target)}",
-                ct => prepare(session, target, new Args(inputs), ct),
-                Guard<string>(headline => Confirm(action, target, inputs, details, headline, back)),
-                back);
+            if (action.Prepare is { } prepare)
+            {
+                Dialogs.Load(
+                    $"checking {Catalogue.EntityOf(action.Kind, target)}",
+                    ct => prepare(session, target, new Args(inputs), ct),
+                    Guard<string>(headline => Confirm(action, target, inputs, details, headline, back)),
+                    back);
+            }
+            else
+            {
+                Confirm(action, target, inputs, details, action.Describe(target, new Args(inputs)), back);
+            }
         }
-        else
+        catch (SfxException ex)
         {
-            Confirm(action, target, inputs, details, action.Describe(target, new Args(inputs)), back);
+            Dialogs.Error($"{action.Title} {Catalogue.EntityOf(action.Kind, target)}: {ex.Message}");
+            back?.Invoke();
         }
     }
 
@@ -292,7 +289,7 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
             else if (shell.StillOn(session))
             {
                 Chosen(flags, result, inputs);
-                Run(action, target, inputs, action.Prepare is null ? action.Describe(target, new Args(inputs)) : headline);
+                Run(action, target, inputs, headline);
             }
         });
     }
