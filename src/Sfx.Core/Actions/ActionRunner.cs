@@ -70,7 +70,8 @@ public sealed class ActionRunner(ActionSession session, CancellationToken stoppi
             }
             await action.Run!(session, target, inputs, ct);
         }
-        // Refused before anything was asked of the cluster: nothing to log.
+        // sfx turned the change down (bad input, or the cluster's state in the way) without making it: nothing to log. NotFound
+        // is the cluster's answer about the entity, so it's logged like any failed call.
         catch (SfxException ex) when (ex.Kind is not ErrorKind.NotFound)
         {
             throw;
