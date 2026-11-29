@@ -1,0 +1,101 @@
+using System.Globalization;
+using Microsoft.ServiceFabric.Common;
+
+namespace Sfx.Core.Actions;
+
+public sealed record ActionChoice(string Value, string Label, string? Hint = null);
+
+/// <param name="Kind">How the browser asks for it: text, number, choice, flag, node (a node that's up, or none to let the
+/// cluster choose), version (a provisioned version of the app's type) or parameters (the app's parameters).</param>
+/// <param name="Default">Initial value; for text, what's typed in already (e.g. "fabric:/").</param>
+public sealed record ActionInputDto(string Name, string Label, string Kind, IReadOnlyList<ActionChoice>? Choices = null, string? Default = null);
+
+/// <param name="Risk">"confirm" asks first; "destructive" also has the user type <paramref name="ConfirmText"/>.</param>
+/// <param name="Target">Identifies the entity; the browser sends it back unchanged to run the action.</param>
+/// <param name="Signature">Proves the server offered this action on this target, so a request can't change either.</param>
+/// <param name="Form">Edited in a side panel with a review step, rather than confirmed in a dialog.</param>
+public sealed record ActionDto(
+    string Id,
+    string Title,
+    string Risk,
+    string? Warning,
+    string? ConfirmText,
+    IReadOnlyDictionary<string, string> Target,
+    IReadOnlyList<ActionInputDto> Inputs,
+    string Signature,
+    bool Form);
+
+/// <summary>An action's target or inputs by name; a missing or malformed one is refused as invalid.</summary>
+public sealed class Args(IReadOnlyDictionary<string, string> values)
+{
+    public IReadOnlyDictionary<string, string> Values => values;
+
+    public string this[string name] =>
+        values.TryGetValue(name, out var value) ? value : throw SfxException.Invalid($"Missing '{name}'.");
+
+    public string? Optional(string name) => values.TryGetValue(name, out var value) && value.Length > 0 ? value : null;
+
+    public bool Flag(string name) => Optional(name) is "true" or "1" or "on";
+
+    public int Int(string name) =>
+        int.TryParse(this[name], NumberStyles.Integer, CultureInfo.InvariantCulture, out var n)
+            ? n
+            : throw SfxException.Invalid($"'{name}' must be a whole number.");
+
+    public PartitionId Partition(string name) =>
+        Guid.TryParse(this[name], out var id) ? new PartitionId(id) : throw SfxException.Invalid($"'{name}' isn't a partition id.");
+}
+
+public enum Risk { Confirm, Destructive }
+
+/// <summary>One look at the cluster for how far a change got.</summary>
+public delegate Task<(OperationPhase Phase, string Detail)> Probe(CancellationToken cancellationToken);
+
+/// <param name="Describe">The change, as shown for confirmation and written to the action log.</param>
+/// <param name="ConfirmText">What to type to confirm a destructive action.</param>
+/// <param name="Run">Makes the change; null when <paramref name="Start"/> does.</param>
+/// <param name="Prepare">
+/// Replaces <paramref name="Describe"/> for actions that must ask the cluster to say what they do; it checks the inputs
+/// too, and refusing here logs nothing.
+/// </param>
+/// <param name="Start">
+/// Replaces <paramref name="Run"/> and <paramref name="Follow"/> for actions that must look at the cluster before
+/// changing it; returns how to follow the change (null: done once requested).
+/// </param>
+/// <param name="Follow">
+/// How to tell from the cluster that the change made at the given time has happened; null, or none returned, when it's
+/// done once requested.
+/// </param>
+public sealed record ActionDef(
+    string Id,
+    string Kind,
+    string Title,
+    Risk Risk,
+    Func<Args, Args, string> Describe,
+    Func<ActionSession, Args, Args, CancellationToken, Task>? Run,
+    string? Warning = null,
+    bool Power = false,
+    Func<Args, bool>? Applies = null,
+    Func<Args, string>? ConfirmText = null,
+    Func<Args, IReadOnlyList<ActionInputDto>>? Inputs = null,
+    bool Form = false,
+    bool NeedsFaultAnalysis = false,
+    Func<ActionSession, Args, Args, CancellationToken, Task<string>>? Prepare = null,
+    Func<ActionSession, Args, Args, CancellationToken, Task<Probe?>>? Start = null,
+    Func<ActionSession, Args, Args, DateTime, Probe?>? Follow = null)
+{
+    public ActionDto ToDto(IReadOnlyDictionary<string, string> target, string signature)
+    {
+        var args = new Args(target);
+        return new ActionDto(
+            Id,
+            Title,
+            Risk == Risk.Destructive ? "destructive" : "confirm",
+            Warning,
+            ConfirmText?.Invoke(args),
+            target,
+            Inputs?.Invoke(args) ?? [],
+            signature,
+            Form);
+    }
+}

@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
+using Sfx.Core.Actions;
 
 namespace Sfx.Web;
 
@@ -172,7 +173,7 @@ internal static class Api
             ["name"] = u.Name,
             ["state"] = u.Report.State,
             ["nextDomain"] = u.Report.NextDomain,
-            ["plan"] = LifecycleActions.PlanOf(u.Report)?.Id ?? "",
+            ["plan"] = UpgradePlan.Of(u.Report)?.Id ?? "",
         });
 
     /// <summary>A service's action target, with counts from its description.</summary>

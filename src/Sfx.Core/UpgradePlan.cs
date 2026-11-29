@@ -44,6 +44,10 @@ public sealed record UpgradePlan(string Id, string Title, string Hint, UpgradeMo
         _ => null,
     };
 
+    public static UpgradePlan? Of(UpgradeReport report) => Of(
+        Enum.TryParse<UpgradeMode>(report.Mode, out var mode) ? mode : null,
+        Enum.TryParse<FailureAction>(report.OnFailure, out var onFailure) ? onFailure : null);
+
     /// <summary>What a running upgrade is switched to, for <c>UpdateApplicationUpgrade</c> and <c>UpdateClusterUpgrade</c>.</summary>
     internal RollingUpgradeUpdateDescription UpdateDescription() => new(Mode, failureAction: OnFailure);
 }

@@ -6,14 +6,6 @@ public sealed partial class UiSession
 {
     private static readonly TimeSpan FolderSizeLifetime = TimeSpan.FromSeconds(60);
 
-    public ImageStore ImageStore => _imageStore ??= new(Queries.Client);
-
-    private ImageStore? _imageStore;
-
-    public ServiceSettings ServiceSettings => _serviceSettings ??= new(Queries.Client);
-
-    private ServiceSettings? _serviceSettings;
-
     private Cached<IReadOnlyList<ImageStorePackage>>? _storePackages;
 
     /// <summary>Top-level folders holding a package; cached because it costs a call per folder.</summary>

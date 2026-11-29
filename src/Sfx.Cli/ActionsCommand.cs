@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Sfx.Core.Actions;
 using Sfx.Web;
 
 namespace Sfx.Cli;
@@ -34,7 +35,7 @@ internal static class ActionsCommand
                 foreach (var action in actions)
                 {
                     var node = Output.ToNode(action).AsObject();
-                    node["power"] = WebActions.NeedsPower(action.Id);
+                    node["power"] = Catalogue.Find(action.Id)!.Power;
                     list.Add(node);
                 }
                 Output.WriteJson(console.Out, list);

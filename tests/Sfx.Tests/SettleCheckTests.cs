@@ -140,14 +140,12 @@ public class SettleCheckTests
 
 public class OperationTrackingTests
 {
-    private static Args Empty => new(new Dictionary<string, string>());
-
     [Fact]
     public void Actions_with_nothing_to_wait_for_are_done_when_requested()
     {
         var session = new FakeCluster().Session();
 
-        var operation = session.Track("partition.reset-load", "Reset the load of partition 1", Empty, Empty);
+        var operation = session.Track("partition.reset-load", "Reset the load of partition 1", null);
 
         Assert.Equal("done", operation.State);
         Assert.Equal("Requested.", operation.Detail);
@@ -162,7 +160,7 @@ public class OperationTrackingTests
 
         for (var i = 0; i < 55; i++)
         {
-            session.Track("partition.reset-load", $"Reset {i}", Empty, Empty);
+            session.Track("partition.reset-load", $"Reset {i}", null);
         }
 
         var operations = session.GetOperations();

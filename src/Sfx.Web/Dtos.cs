@@ -1,5 +1,6 @@
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
+using Sfx.Core.Actions;
 
 namespace Sfx.Web;
 
@@ -27,9 +28,6 @@ public sealed record SessionDto(
     bool RepairManager,
     bool FaultAnalysis,
     bool ImageStore = true);
-
-/// <summary>Optional system services; what the cluster doesn't run isn't offered.</summary>
-public sealed record SystemServices(bool EventStore, bool RepairManager, bool FaultAnalysis);
 
 public sealed record EvaluationDto(int Depth, string Kind, string Health, string Description);
 
@@ -293,6 +291,6 @@ internal static class Dto
             r.HealthCheckPhase,
             r.Evaluations.Select(Evaluation).ToList(),
             actions,
-            LifecycleActions.PlanOf(r)?.Id);
+            UpgradePlan.Of(r)?.Id);
     }
 }

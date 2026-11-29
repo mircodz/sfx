@@ -6,6 +6,7 @@ using Microsoft.ServiceFabric.Common;
 using Microsoft.ServiceFabric.Common.Exceptions;
 using Sfx.Cli;
 using Sfx.Core;
+using Sfx.Core.Actions;
 using Sfx.Core.Auth;
 using Sfx.Tui;
 using Sfx.Web;

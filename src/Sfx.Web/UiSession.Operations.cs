@@ -26,22 +26,22 @@ public sealed partial class UiSession
     /// Watches the cluster in the background until the action settles, fails or times out; one with nothing to wait for
     /// is done right away.
     /// </summary>
-    internal OperationDto Track(string actionId, string title, Args target, Args inputs)
+    internal OperationDto Track(ActionDef action, string title, Args target, Args inputs)
     {
-        OperationProbe? probe;
+        Probe? probe;
         try
         {
-            probe = OperationWatcher.For(this, actionId, target, inputs, DateTime.UtcNow);
+            probe = action.Follow?.Invoke(this, target, inputs, DateTime.UtcNow);
         }
         catch (SfxException)
         {
             probe = null;
         }
-        return Track(actionId, title, probe);
+        return Track(action.Id, title, probe);
     }
 
     /// <summary>Done right away when <paramref name="probe"/> is null.</summary>
-    internal OperationDto Track(string actionId, string title, OperationProbe? probe)
+    internal OperationDto Track(string actionId, string title, Probe? probe)
     {
         ForgetUpgrades();
         ForgetStore();
@@ -92,7 +92,7 @@ public sealed partial class UiSession
         }
     }
 
-    internal async Task WatchAsync(string id, string title, OperationProbe probe)
+    internal async Task WatchAsync(string id, string title, Probe probe)
     {
         // Not tied to any request: the operation outlives the one that started it.
         using var timeout = new CancellationTokenSource(OperationTimeout);
@@ -144,22 +144,6 @@ public sealed partial class UiSession
                     Progress = progress,
                 };
             }
-        }
-    }
-
-    /// <summary>Whether Azure's Service Fabric resource provider manages this cluster; read once from the manifest.</summary>
-    internal Task<bool> IsAzureManagedAsync(CancellationToken cancellationToken) => ClusterUpgrades.IsAzureManagedAsync(cancellationToken);
-
-    /// <summary>The cluster target's "azureManaged": "true", "false", or "unknown" when the manifest couldn't be read.</summary>
-    internal async Task<string> AzureManagedTargetAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await IsAzureManagedAsync(cancellationToken) ? "true" : "false";
-        }
-        catch (Exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            return "unknown";
         }
     }
 }
