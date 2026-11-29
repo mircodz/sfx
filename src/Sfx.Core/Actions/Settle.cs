@@ -1,43 +1,37 @@
-namespace Sfx.Web;
+using static Sfx.Core.Actions.OperationPhase;
 
-/// <summary>
-/// Whether a tracked operation has finished. Checks take already-fetched data, so <see cref="OperationWatcher"/> does
-/// the asking and these stay easy to test.
-/// </summary>
-internal static class SettleChecks
+namespace Sfx.Core.Actions;
+
+/// <summary>Whether a change the cluster accepted has been carried out. Each check takes data already fetched, so they stay easy to test.</summary>
+public static class Settle
 {
-    public const string Running = "running";
-    public const string Done = "done";
-    public const string Failed = "failed";
-
     /// <summary>How far the cluster's clock may be behind ours before an upgrade it started for us looks older than the request.</summary>
-    public static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan ClockSkew = TimeSpan.FromMinutes(2);
 
     /// <summary>A replica or instance moved off <paramref name="fromNode"/> (to <paramref name="toNode"/>, if one was asked for).</summary>
-    public static (string State, string? Detail) ReplicaMove(
+    public static (OperationPhase Phase, string Detail) ReplicaMove(
         string role,
         string replicaId,
         string fromNode,
         string? toNode,
-        IReadOnlyList<(string Id, string Node, string Role)> replicas)
+        IReadOnlyList<ReplicaRow> replicas)
     {
         // Moving a primary swaps roles with a secondary, so its replica id may change: follow the role instead.
         if (role == "Primary")
         {
-            var primary = replicas.FirstOrDefault(r => r.Role == "Primary");
-            if (primary.Node is null)
+            if (replicas.FirstOrDefault(r => r.Role == "Primary") is not { } primary)
             {
                 return (Running, "Waiting for a new primary.");
             }
-            var moved = toNode is null ? primary.Node != fromNode : primary.Node == toNode;
-            return moved ? (Done, $"Primary on {primary.Node}.") : (Running, $"Primary still on {primary.Node}.");
+            var moved = toNode is null ? primary.NodeName != fromNode : primary.NodeName == toNode;
+            return moved ? (Done, $"Primary on {primary.NodeName}.") : (Running, $"Primary still on {primary.NodeName}.");
         }
 
-        if (replicas.Any(r => r.Id == replicaId && r.Node == fromNode))
+        if (replicas.Any(r => r.Id == replicaId && r.NodeName == fromNode))
         {
             return (Running, $"Still on {fromNode}.");
         }
-        if (toNode is not null && !replicas.Any(r => r.Node == toNode))
+        if (toNode is not null && !replicas.Any(r => r.NodeName == toNode))
         {
             return (Running, $"Not on {toNode} yet.");
         }
@@ -47,25 +41,28 @@ internal static class SettleChecks
     /// <summary>Every partition has the requested number of ready replicas or instances.</summary>
     /// <param name="requested">The target count; -1 (an instance on every node) can't be counted, so it's done right away.</param>
     /// <param name="partitions">Per partition: its status and how many of its replicas or instances are ready.</param>
-    public static (string State, string? Detail) ScaleProgress(int requested, IReadOnlyList<(string Status, int Count)> partitions, bool stateful = true)
+    public static (OperationPhase Phase, string Detail) Scale(int requested, IReadOnlyList<(string Status, int Ready)> partitions, bool stateful)
     {
         if (requested == -1)
         {
             return (Done, "An instance on every node.");
         }
 
-        var unit = stateful ? "replicas" : "instances";
-        var at = partitions.Count(p => p.Status == "Ready" && p.Count == requested);
-        var detail = $"{at} of {partitions.Count} partitions at {requested} {unit}.";
+        var at = AtScale(requested, partitions);
+        var detail = $"{at} of {partitions.Count} partitions at {requested} {(stateful ? "replicas" : "instances")}.";
         return partitions.Count > 0 && at == partitions.Count ? (Done, detail) : (Running, detail);
     }
 
+    /// <summary>How many of <paramref name="partitions"/> are ready with the <paramref name="requested"/> count.</summary>
+    public static int AtScale(int requested, IReadOnlyList<(string Status, int Ready)> partitions) =>
+        partitions.Count(p => p.Status == "Ready" && p.Ready == requested);
+
     /// <summary>A node reached <paramref name="expected"/> (Up, Down or Disabled).</summary>
-    public static (string State, string? Detail) NodeStatus(string expected, string actual) =>
+    public static (OperationPhase Phase, string Detail) NodeStatus(string expected, string actual) =>
         actual == expected ? (Done, $"Node is {actual}.") : (Running, $"Node is {(actual.Length > 0 ? actual : "Unknown")}.");
 
     /// <summary>A node is up again, and has been up for less time than since the restart was asked for.</summary>
-    public static (string State, string? Detail) NodeRestart(string status, TimeSpan? uptime, TimeSpan sinceRequested)
+    public static (OperationPhase Phase, string Detail) NodeRestart(string status, TimeSpan? uptime, TimeSpan sinceRequested)
     {
         if (status != "Up")
         {
@@ -79,7 +76,7 @@ internal static class SettleChecks
         upgradeStartedUtc is { } at && at >= operationStartedUtc - ClockSkew;
 
     /// <summary>An upgrade going forward: done when it completes, failed when it rolls back or fails.</summary>
-    public static (string State, string? Detail) UpgradeOutcome(
+    public static (OperationPhase Phase, string Detail) UpgradeOutcome(
         string state,
         string failureReason,
         string currentDomain,
@@ -96,7 +93,7 @@ internal static class SettleChecks
     };
 
     /// <summary>An upgrade rolling back: done once it's back on the previous version.</summary>
-    public static (string State, string? Detail) RollbackOutcome(string state, string failureReason, string currentDomain) => state switch
+    public static (OperationPhase Phase, string Detail) RollbackOutcome(string state, string failureReason, string currentDomain) => state switch
     {
         "RollingBackCompleted" => (Done, "Rolled back."),
         "RollingForwardCompleted" => (Failed, "The upgrade completed before it could roll back."),
@@ -110,7 +107,7 @@ internal static class SettleChecks
     /// <summary>A new application or service reached <paramref name="ready"/> (Ready, Active).</summary>
     /// <param name="status">Its status now; null while the cluster doesn't list it.</param>
     /// <param name="noun">"application" or "service".</param>
-    public static (string State, string? Detail) EntityStatus(string? status, string ready, string noun) => status switch
+    public static (OperationPhase Phase, string Detail) EntityStatus(string? status, string ready, string noun) => status switch
     {
         null or "" => (Running, $"Waiting for the {noun} to appear."),
         _ when status == ready => (Done, $"{Capital(noun)} is {ready}."),
@@ -119,8 +116,8 @@ internal static class SettleChecks
     };
 
     /// <summary>Done once Available; <paramref name="row"/> is null while the cluster doesn't list it.</summary>
-    public static (string State, string? Detail) TypeProvisioned(
-        Sfx.Core.ApplicationTypeRow? row,
+    public static (OperationPhase Phase, string Detail) TypeProvisioned(
+        ApplicationTypeRow? row,
         string name,
         string version,
         TimeSpan elapsed) => row?.Status switch
@@ -137,9 +134,9 @@ internal static class SettleChecks
     /// A package provisioned whose type and version weren't known up front: judged by the type versions the cluster
     /// lists now that it didn't before.
     /// </summary>
-    public static (string State, string? Detail) NewTypeProvisioned(
+    public static (OperationPhase Phase, string Detail) NewTypeProvisioned(
         IReadOnlySet<(string Name, string Version)> before,
-        IReadOnlyList<Sfx.Core.ApplicationTypeRow> now,
+        IReadOnlyList<ApplicationTypeRow> now,
         TimeSpan elapsed)
     {
         var added = now.Where(t => !before.Contains((t.Name, t.Version))).ToList();
@@ -161,7 +158,7 @@ internal static class SettleChecks
     }
 
     /// <summary>A type version unprovisioned: no longer listed.</summary>
-    public static (string State, string? Detail) TypeUnprovisioned(Sfx.Core.ApplicationTypeRow? row) => row?.Status switch
+    public static (OperationPhase Phase, string Detail) TypeUnprovisioned(ApplicationTypeRow? row) => row?.Status switch
     {
         null => (Done, "Unprovisioned."),
         "Failed" => (Failed, row.StatusDetails is { Length: > 0 } details ? $"Failed: {details.TrimEnd('.')}." : "Failed."),
@@ -170,7 +167,7 @@ internal static class SettleChecks
 
     /// <summary>A running upgrade switched to the plan <paramref name="wanted"/>.</summary>
     /// <param name="current">The plan it follows now, by id; null when it doesn't say.</param>
-    public static (string State, string? Detail) PlanSwitched(string? current, Sfx.Core.UpgradePlan wanted, bool inProgress) =>
+    public static (OperationPhase Phase, string Detail) PlanSwitched(string? current, UpgradePlan wanted, bool inProgress) =>
         current == wanted.Id ? (Done, $"Now {wanted.Title.ToLowerInvariant()}.")
         : !inProgress ? (Done, "The upgrade is no longer running.")
         : (Running, "Waiting for the upgrade to switch.");

@@ -1,4 +1,5 @@
 using Sfx.Core;
+using Sfx.Core.Actions;
 
 namespace Sfx.Web;
 
@@ -46,8 +47,8 @@ public sealed partial class UiSession
         ForgetStore();
         var started = DateTime.UtcNow;
         var operation = probe is null
-            ? new OperationDto(Guid.NewGuid().ToString("N"), actionId, title, started, SettleChecks.Done, "Requested.", started)
-            : new OperationDto(Guid.NewGuid().ToString("N"), actionId, title, started, SettleChecks.Running, null, null);
+            ? new OperationDto(Guid.NewGuid().ToString("N"), actionId, title, started, "done", "Requested.", started)
+            : new OperationDto(Guid.NewGuid().ToString("N"), actionId, title, started, "running", null, null);
         Add(operation);
 
         if (probe is not null)
@@ -63,20 +64,20 @@ public sealed partial class UiSession
     /// </summary>
     internal string Begin(string actionId, string title, string detail)
     {
-        var operation = new OperationDto(Guid.NewGuid().ToString("N"), actionId, title, DateTime.UtcNow, SettleChecks.Running, detail, null);
+        var operation = new OperationDto(Guid.NewGuid().ToString("N"), actionId, title, DateTime.UtcNow, "running", detail, null);
         Add(operation);
         return operation.Id;
     }
 
     /// <summary>How far a running operation is; <paramref name="progress"/> null once it can't be counted.</summary>
-    internal void Progress(string id, string detail, double? progress) => Update(id, SettleChecks.Running, detail, null, progress);
+    internal void Progress(string id, string detail, double? progress) => Update(id, OperationPhase.Running, detail, null, progress);
 
     /// <summary>Ends a caller-driven operation and logs how it ended.</summary>
-    internal void Finish(string id, string title, string state, string detail)
+    internal void Finish(string id, string title, OperationPhase state, string detail)
     {
         ForgetStore();
         Update(id, state, detail, DateTime.UtcNow);
-        TryLog(title, state == SettleChecks.Done ? "done" : $"failed: {detail}");
+        TryLog(title, state == OperationPhase.Done ? "done" : $"failed: {detail}");
     }
 
     private void Add(OperationDto operation)
@@ -95,7 +96,8 @@ public sealed partial class UiSession
     {
         // Not tied to any request: the operation outlives the one that started it.
         using var timeout = new CancellationTokenSource(OperationTimeout);
-        string state, detail;
+        OperationPhase state;
+        string detail;
         try
         {
             await Task.Delay(FirstPoll, timeout.Token);
@@ -104,9 +106,9 @@ public sealed partial class UiSession
                 try
                 {
                     var (s, d) = await probe(timeout.Token);
-                    if (s != SettleChecks.Running)
+                    if (s != OperationPhase.Running)
                     {
-                        (state, detail) = (s, d ?? "");
+                        (state, detail) = (s, d);
                         break;
                     }
                     Update(id, s, d, finished: null);
@@ -120,13 +122,13 @@ public sealed partial class UiSession
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
-            (state, detail) = (SettleChecks.Failed, "Didn't finish within 30 minutes; check the cluster.");
+            (state, detail) = (OperationPhase.Failed, "Didn't finish within 30 minutes; check the cluster.");
         }
 
         Finish(id, title, state, detail);
     }
 
-    private void Update(string id, string state, string? detail, DateTime? finished, double? progress = null)
+    private void Update(string id, OperationPhase state, string? detail, DateTime? finished, double? progress = null)
     {
         lock (_operationsLock)
         {
@@ -134,7 +136,13 @@ public sealed partial class UiSession
             var index = _operations.FindIndex(o => o.Id == id);
             if (index >= 0)
             {
-                _operations[index] = _operations[index] with { State = state, Detail = detail, Finished = finished, Progress = progress };
+                _operations[index] = _operations[index] with
+                {
+                    State = state.ToString().ToLowerInvariant(),
+                    Detail = detail,
+                    Finished = finished,
+                    Progress = progress,
+                };
             }
         }
     }

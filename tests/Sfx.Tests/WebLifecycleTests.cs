@@ -5,6 +5,7 @@ using Microsoft.ServiceFabric.Client.Exceptions;
 using Microsoft.ServiceFabric.Common;
 using Microsoft.ServiceFabric.Common.Exceptions;
 using Sfx.Core;
+using Sfx.Core.Actions;
 using Sfx.Web;
 using StoreFile = Microsoft.ServiceFabric.Common.FileInfo;
 
@@ -646,7 +647,7 @@ public sealed class WebLifecycleTests : IDisposable
         session.Progress(id, "Uploading 1 of 2 files, 1 of 2 KB", 0.5);
         Assert.Equal(("running", 0.5), (session.GetOperations().Single().State, session.GetOperations().Single().Progress));
 
-        session.Finish(id, "Upload MyAppType 1.2.0", SettleChecks.Done, "Uploaded to MyAppType_1.2.0.");
+        session.Finish(id, "Upload MyAppType 1.2.0", OperationPhase.Done, "Uploaded to MyAppType_1.2.0.");
         var done = session.GetOperations().Single();
         Assert.Equal(("done", null, "Uploaded to MyAppType_1.2.0."), (done.State, done.Progress, done.Detail));
         Assert.NotNull(done.Finished);
@@ -658,30 +659,30 @@ public sealed class WebLifecycleTests : IDisposable
     {
         ApplicationTypeRow Row(string status, string details = "") => new("T", "1", status, new Dictionary<string, string>(), details);
 
-        Assert.Equal(SettleChecks.Running, SettleChecks.TypeProvisioned(null, "T", "1", TimeSpan.FromSeconds(5)).State);
-        Assert.Equal(SettleChecks.Failed, SettleChecks.TypeProvisioned(null, "T", "1", TimeSpan.FromMinutes(3)).State);
-        Assert.Equal((SettleChecks.Running, "Provisioning T 1."), SettleChecks.TypeProvisioned(Row("Provisioning"), "T", "1", TimeSpan.Zero));
-        Assert.Equal((SettleChecks.Done, "T 1 is available."), SettleChecks.TypeProvisioned(Row("Available"), "T", "1", TimeSpan.Zero));
+        Assert.Equal(OperationPhase.Running, Settle.TypeProvisioned(null, "T", "1", TimeSpan.FromSeconds(5)).Phase);
+        Assert.Equal(OperationPhase.Failed, Settle.TypeProvisioned(null, "T", "1", TimeSpan.FromMinutes(3)).Phase);
+        Assert.Equal((OperationPhase.Running, "Provisioning T 1."), Settle.TypeProvisioned(Row("Provisioning"), "T", "1", TimeSpan.Zero));
+        Assert.Equal((OperationPhase.Done, "T 1 is available."), Settle.TypeProvisioned(Row("Available"), "T", "1", TimeSpan.Zero));
         Assert.Equal(
-            (SettleChecks.Failed, "Provisioning failed: bad manifest."),
-            SettleChecks.TypeProvisioned(Row("Failed", "bad manifest"), "T", "1", TimeSpan.Zero));
+            (OperationPhase.Failed, "Provisioning failed: bad manifest."),
+            Settle.TypeProvisioned(Row("Failed", "bad manifest"), "T", "1", TimeSpan.Zero));
 
         var before = new HashSet<(string, string)> { ("T", "1") };
-        Assert.Equal(SettleChecks.Running, SettleChecks.NewTypeProvisioned(before, [Row("Available")], TimeSpan.FromSeconds(5)).State);
+        Assert.Equal(OperationPhase.Running, Settle.NewTypeProvisioned(before, [Row("Available")], TimeSpan.FromSeconds(5)).Phase);
         Assert.Equal(
-            (SettleChecks.Done, "U 2 is available."),
-            SettleChecks.NewTypeProvisioned(before, [Row("Available"), new("U", "2", "Available", new Dictionary<string, string>())], TimeSpan.Zero));
+            (OperationPhase.Done, "U 2 is available."),
+            Settle.NewTypeProvisioned(before, [Row("Available"), new("U", "2", "Available", new Dictionary<string, string>())], TimeSpan.Zero));
     }
 
     [Fact]
     public void New_entities_unprovisioning_and_plan_changes_settle()
     {
-        Assert.Equal((SettleChecks.Running, "Waiting for the service to appear."), SettleChecks.EntityStatus(null, "Active", "service"));
-        Assert.Equal((SettleChecks.Done, "Application is Ready."), SettleChecks.EntityStatus("Ready", "Ready", "application"));
-        Assert.Equal(SettleChecks.Done, SettleChecks.TypeUnprovisioned(null).State);
-        Assert.Equal(SettleChecks.Running, SettleChecks.TypeUnprovisioned(new("T", "1", "Unprovisioning", new Dictionary<string, string>())).State);
-        Assert.Equal(SettleChecks.Done, SettleChecks.PlanSwitched("unmonitored-auto", UpgradePlan.UnmonitoredAuto, true).State);
-        Assert.Equal(SettleChecks.Running, SettleChecks.PlanSwitched("monitored-manual", UpgradePlan.UnmonitoredAuto, true).State);
-        Assert.Equal(SettleChecks.Done, SettleChecks.PlanSwitched("monitored-manual", UpgradePlan.UnmonitoredAuto, false).State);
+        Assert.Equal((OperationPhase.Running, "Waiting for the service to appear."), Settle.EntityStatus(null, "Active", "service"));
+        Assert.Equal((OperationPhase.Done, "Application is Ready."), Settle.EntityStatus("Ready", "Ready", "application"));
+        Assert.Equal(OperationPhase.Done, Settle.TypeUnprovisioned(null).Phase);
+        Assert.Equal(OperationPhase.Running, Settle.TypeUnprovisioned(new("T", "1", "Unprovisioning", new Dictionary<string, string>())).Phase);
+        Assert.Equal(OperationPhase.Done, Settle.PlanSwitched("unmonitored-auto", UpgradePlan.UnmonitoredAuto, true).Phase);
+        Assert.Equal(OperationPhase.Running, Settle.PlanSwitched("monitored-manual", UpgradePlan.UnmonitoredAuto, true).Phase);
+        Assert.Equal(OperationPhase.Done, Settle.PlanSwitched("monitored-manual", UpgradePlan.UnmonitoredAuto, false).Phase);
     }
 }

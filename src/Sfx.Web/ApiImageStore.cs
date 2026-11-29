@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Net.Http.Headers;
 using Sfx.Core;
+using Sfx.Core.Actions;
 
 namespace Sfx.Web;
 
@@ -329,7 +330,7 @@ internal static class ApiImageStore
         }
         catch (Exception ex)
         {
-            s.Finish(id, title, SettleChecks.Failed, Failure("The upload failed", ex));
+            s.Finish(id, title, OperationPhase.Failed, Failure("The upload failed", ex));
             return;
         }
         finally
@@ -340,7 +341,7 @@ internal static class ApiImageStore
 
         if (!provision)
         {
-            s.Finish(id, title, SettleChecks.Done, $"Uploaded to {storePath}.");
+            s.Finish(id, title, OperationPhase.Done, $"Uploaded to {storePath}.");
             return;
         }
         s.Progress(id, $"Provisioning {name} {version}.", null);
@@ -350,11 +351,11 @@ internal static class ApiImageStore
         }
         catch (Exception ex)
         {
-            s.Finish(id, title, SettleChecks.Failed, Failure($"Uploaded to {storePath}, but provisioning failed", ex));
+            s.Finish(id, title, OperationPhase.Failed, Failure($"Uploaded to {storePath}, but provisioning failed", ex));
             return;
         }
         var started = DateTime.UtcNow;
-        await s.WatchAsync(id, title, async ct => SettleChecks.TypeProvisioned(
+        await s.WatchAsync(id, title, async ct => Settle.TypeProvisioned(
             (await s.Queries.GetApplicationTypesAsync(ct)).FirstOrDefault(t => t.Name == name && t.Version == version),
             name,
             version,

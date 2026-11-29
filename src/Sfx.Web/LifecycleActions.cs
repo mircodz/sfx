@@ -1,5 +1,6 @@
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
+using Sfx.Core.Actions;
 
 namespace Sfx.Web;
 
@@ -146,7 +147,7 @@ internal static class LifecycleActions
                 var before = (await s.Queries.GetApplicationTypesAsync(ct)).Select(x => (x.Name, x.Version)).ToHashSet();
                 await s.Lifecycle.ProvisionAsync(t["path"], ct);
                 var started = DateTime.UtcNow;
-                return async probeCt => SettleChecks.NewTypeProvisioned(before, await s.Queries.GetApplicationTypesAsync(probeCt), DateTime.UtcNow - started);
+                return async probeCt => Settle.NewTypeProvisioned(before, await s.Queries.GetApplicationTypesAsync(probeCt), DateTime.UtcNow - started);
             }),
     ];
 
