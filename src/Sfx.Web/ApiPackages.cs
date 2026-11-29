@@ -82,16 +82,7 @@ internal static class ApiPackages
                         c.LastExitCode,
                         c.Activations,
                         c.ActivationFailures,
-                        WebActions.For(s, "codepackage", new Dictionary<string, string>
-                        {
-                            ["node"] = node,
-                            ["applicationId"] = p.App.Id,
-                            ["application"] = p.App.Name,
-                            ["servicePackage"] = p.Package.Name,
-                            ["codePackage"] = c.Name,
-                            ["instanceId"] = c.InstanceId,
-                            ["activationId"] = c.ActivationId,
-                        })))
+                        WebActions.For(s, "codepackage", Targets.CodePackage(node, p.App.Id, p.App.Name, p.Package.Name, c))))
                     .ToList()))
             .OrderBy(p => p.Application, StringComparer.Ordinal)
             .ThenBy(p => p.ServicePackage, StringComparer.Ordinal)

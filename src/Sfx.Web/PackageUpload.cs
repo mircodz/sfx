@@ -51,18 +51,4 @@ internal static class PackageUpload
     /// <summary>Whether a lone file is a packaged application to extract, rather than a one-file folder.</summary>
     public static bool IsArchive(string name) =>
         name.EndsWith(".sfpkg", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>"12 of 40 files, 18 of 52 MB", in the unit that suits the total.</summary>
-    public static string Progress(Sfx.Core.UploadProgress p)
-    {
-        var (unit, size) = p.BytesTotal switch
-        {
-            >= 1L << 30 => ("GB", 1L << 30),
-            >= 1L << 20 => ("MB", 1L << 20),
-            _ => ("KB", 1L << 10),
-        };
-        static string Amount(long bytes, long size) =>
-            (bytes / (double)size).ToString(bytes >= size * 10 || bytes == 0 ? "0" : "0.#", System.Globalization.CultureInfo.InvariantCulture);
-        return $"{p.FilesDone} of {p.FilesTotal} files, {Amount(p.BytesDone, size)} of {Amount(p.BytesTotal, size)} {unit}";
-    }
 }

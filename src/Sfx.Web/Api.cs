@@ -165,36 +165,10 @@ internal static class Api
         s.ServiceStatus?.ToString() ?? "",
         Dto.Health(s.HealthState));
 
-    internal static IReadOnlyList<ActionDto> UpgradeActions(UiSession s, UpgradeRow u) =>
-        WebActions.For(s, "upgrade", new Dictionary<string, string>
-        {
-            ["kind"] = u.Kind,
-            ["applicationId"] = u.ApplicationId ?? "",
-            ["name"] = u.Name,
-            ["state"] = u.Report.State,
-            ["nextDomain"] = u.Report.NextDomain,
-            ["plan"] = UpgradePlan.Of(u.Report)?.Id ?? "",
-        });
+    internal static IReadOnlyList<ActionDto> UpgradeActions(UiSession s, UpgradeRow u) => WebActions.For(s, "upgrade", Targets.Upgrade(u));
 
-    /// <summary>A service's action target, with counts from its description.</summary>
-    internal static Dictionary<string, string> ServiceTarget(ServiceDto service, string appId, ServiceDescription d)
-    {
-        var (count, min) = d switch
-        {
-            StatefulServiceDescription f => (f.TargetReplicaSetSize?.ToString(CultureInfo.InvariantCulture), f.MinReplicaSetSize?.ToString(CultureInfo.InvariantCulture)),
-            StatelessServiceDescription l => (l.InstanceCount?.ToString(CultureInfo.InvariantCulture), null),
-            _ => (null, null),
-        };
-        return new Dictionary<string, string>
-        {
-            ["serviceId"] = service.Id,
-            ["applicationId"] = appId,
-            ["name"] = service.Name,
-            ["kind"] = service.Kind,
-            ["count"] = count ?? "",
-            ["min"] = min ?? "",
-        };
-    }
+    internal static Dictionary<string, string> ServiceTarget(ServiceDto service, string appId, ServiceDescription d) =>
+        Targets.Service(service.Id, appId, service.Name, service.Kind, d);
 
     private static void RequireUserApplication(string appId)
     {

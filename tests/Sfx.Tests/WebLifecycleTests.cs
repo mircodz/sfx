@@ -510,8 +510,8 @@ public sealed class WebLifecycleTests : IDisposable
     [Fact]
     public void Upload_progress_reads_as_files_and_bytes()
     {
-        Assert.Equal("12 of 40 files, 18 of 52 MB", PackageUpload.Progress(new UploadProgress(12, 40, 18L << 20, 52L << 20)));
-        Assert.Equal("0 of 2 files, 0 of 3.5 KB", PackageUpload.Progress(new UploadProgress(0, 2, 0, 3584)));
+        Assert.Equal("12 of 40 files, 18 of 52 MB", PackageUploads.Progress(new UploadProgress(12, 40, 18L << 20, 52L << 20)));
+        Assert.Equal("0 of 2 files, 0 of 3.5 KB", PackageUploads.Progress(new UploadProgress(0, 2, 0, 3584)));
     }
 
     private const string Manifest = """

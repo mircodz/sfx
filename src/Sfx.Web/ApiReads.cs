@@ -21,7 +21,7 @@ internal static class ApiReads
     {
         var version = s.Inspector.GetClusterVersionAsync(ct);
         var health = s.Inspector.GetClusterHealthAsync(ct);
-        var target = new Dictionary<string, string> { ["name"] = s.Context.Name, ["azureManaged"] = await s.AzureManagedTargetAsync(ct) };
+        var target = Targets.Cluster(s.Context.Name, await s.AzureManagedOrUnknownAsync(ct));
         return new ClusterDto(
             s.Context.Name,
             s.Cluster.Endpoint.ToString(),
@@ -90,7 +90,7 @@ internal static class ApiReads
         var manifest = s.Inspector.GetApplicationManifestAsync(info.TypeName, info.TypeVersion, ct);
         var defaultServicesUpgrade = s.DefaultServicesUpgradeEnabledAsync(ct);
         // Only for the application.create-service form, so a read-only session doesn't ask.
-        var serviceTypes = s.ReadOnly ? Task.FromResult("") : ServiceTypesTargetAsync(s, info.TypeName, info.TypeVersion, ct);
+        var serviceTypes = s.ReadOnly ? Task.FromResult<IReadOnlyList<ServiceTypeRow>?>(null) : ServiceTypesAsync(s, info.TypeName, info.TypeVersion, ct);
 
         var current = info.Parameters ?? new Dictionary<string, string>();
         var types = await versions;
@@ -114,14 +114,7 @@ internal static class ApiReads
         var report = UpgradeReport.From(await upgrade);
         var upgradeRow = new UpgradeRow(row.Name, "application", row.Id, report.Target != row.TypeVersion ? row.TypeVersion : "", report);
 
-        var target = new Dictionary<string, string>
-        {
-            ["applicationId"] = row.Id,
-            ["name"] = row.Name,
-            ["typeName"] = row.TypeName,
-            ["version"] = row.TypeVersion,
-            ["serviceTypes"] = await serviceTypes,
-        };
+        var target = Targets.Application(row, await serviceTypes);
         return new ApplicationDetailDto(
             Dto.Application(row),
             Dto.Health(await appHealth),
@@ -184,17 +177,9 @@ internal static class ApiReads
             r.Status,
             Dto.Health(r.Health),
             r.Address,
-            WebActions.For(s, "replica", new Dictionary<string, string>
-            {
-                ["partitionId"] = partition.Id.ToString(),
-                ["replicaId"] = r.Id,
-                ["node"] = r.NodeName,
-                ["role"] = r.Role,
-                ["serviceId"] = svc.Id,
-                ["serviceKind"] = svc.Kind,
-            }))).ToList();
+            WebActions.For(s, "replica", Targets.Replica(partition.Id.ToString(), r, svc.Id, svc.Kind)))).ToList();
 
-        var target = new Dictionary<string, string> { ["partitionId"] = partition.Id.ToString(), ["serviceId"] = svc.Id };
+        var target = Targets.Partition(partition.Id.ToString(), svc.Id);
         return new PartitionDetailDto(
             Dto.Partition(partition),
             svc,
@@ -274,7 +259,7 @@ internal static class ApiReads
         n.IsSeed,
         n.CodeVersion,
         n.Uptime is { } up ? (long)up.TotalSeconds : null,
-        WebActions.For(s, "node", new Dictionary<string, string> { ["node"] = n.Name, ["status"] = n.Status }));
+        WebActions.For(s, "node", Targets.Node(n)));
 
     /// <summary>
     /// Includes system services' replicas (as application "fabric:/System", which the node's application list leaves
@@ -316,16 +301,16 @@ internal static class ApiReads
         }
     }
 
-    /// <summary>For the application.create-service action; empty when the service types can't be read.</summary>
-    private static async Task<string> ServiceTypesTargetAsync(UiSession s, string typeName, string typeVersion, CancellationToken ct)
+    /// <summary>For the application.create-service action; null when the service types can't be read.</summary>
+    private static async Task<IReadOnlyList<ServiceTypeRow>?> ServiceTypesAsync(UiSession s, string typeName, string typeVersion, CancellationToken ct)
     {
         try
         {
-            return LifecycleActions.ServiceTypesTarget(await s.Queries.GetServiceTypesAsync(typeName, typeVersion, ct));
+            return await s.Queries.GetServiceTypesAsync(typeName, typeVersion, ct);
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
-            return "";
+            return null;
         }
     }
 

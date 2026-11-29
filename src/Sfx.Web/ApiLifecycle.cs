@@ -51,17 +51,6 @@ internal static class ApiLifecycle
 
     internal static ApplicationTypeDto Type(UiSession s, ApplicationTypeRow t, IReadOnlyList<string> applications)
     {
-        var target = new Dictionary<string, string>
-        {
-            ["typeName"] = t.Name,
-            ["version"] = t.Version,
-            ["status"] = t.Status,
-            ["inUse"] = applications.Count > 0 ? "true" : "false",
-        };
-        foreach (var (name, value) in t.DefaultParameters)
-        {
-            target[LifecycleActions.DefaultPrefix + name] = value;
-        }
         return new ApplicationTypeDto(
             t.Name,
             t.Version,
@@ -69,7 +58,7 @@ internal static class ApiLifecycle
             t.StatusDetails is { Length: > 0 } details ? details : null,
             t.DefaultParameters,
             applications,
-            WebActions.For(s, "type", target));
+            WebActions.For(s, "type", Targets.Type(t, applications.Count > 0)));
     }
 
     internal static ServiceSettingDto Setting(ServiceSetting s) =>

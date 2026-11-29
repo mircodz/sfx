@@ -30,16 +30,16 @@ public sealed partial class UiSession(ClusterSession session, ActionLog log, str
     /// <summary>Whether Azure's Service Fabric resource provider manages this cluster; read once from the manifest.</summary>
     internal Task<bool> IsAzureManagedAsync(CancellationToken cancellationToken) => ClusterUpgrades.IsAzureManagedAsync(cancellationToken);
 
-    /// <summary>The cluster target's "azureManaged": "true", "false", or "unknown" when the manifest couldn't be read.</summary>
-    internal async Task<string> AzureManagedTargetAsync(CancellationToken cancellationToken)
+    /// <summary>Whether Azure manages this cluster; null when the manifest couldn't be read.</summary>
+    internal async Task<bool?> AzureManagedOrUnknownAsync(CancellationToken cancellationToken)
     {
         try
         {
-            return await IsAzureManagedAsync(cancellationToken) ? "true" : "false";
+            return await IsAzureManagedAsync(cancellationToken);
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
-            return "unknown";
+            return null;
         }
     }
 
