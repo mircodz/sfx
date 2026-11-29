@@ -40,7 +40,7 @@ public static class SfxHost
 
             if (options.Arguments is [var command, ..] && Scripting.IsCommand(command))
             {
-                return await RunScriptingAsync(options, cli, () => ContextStore.Load(), connector, CliConsole.Standard(), CancellationToken.None);
+                return await InterruptibleAsync(ct => RunScriptingAsync(options, cli, () => ContextStore.Load(), connector, CliConsole.Standard(), ct));
             }
 
             if (cli.Given is { } given)
@@ -200,10 +200,34 @@ public static class SfxHost
             {
                 throw new CliFailure($"could not connect to {context.Name}: {ClusterConnector.Describe(ex)}", ExitCode.CannotConnect);
             }
-            return new UiSession(session, new ActionLog(ActionLogPath(store)), Version);
+            return new UiSession(session, new ActionLog(ActionLogPath(store), "sfx cli"), Version);
         }
 
         return Scripting.RunAsync(options.Arguments, cli, options.ShowHelp, ConnectAsync, console, cancellationToken);
+    }
+
+    /// <summary>The first Ctrl+C cancels <paramref name="run"/> (exit 130 if that ends it); a second one ends sfx.</summary>
+    private static async Task<int> InterruptibleAsync(Func<CancellationToken, Task<int>> run)
+    {
+        using var interrupted = new CancellationTokenSource();
+        void Interrupt(object? sender, ConsoleCancelEventArgs e)
+        {
+            e.Cancel = !interrupted.IsCancellationRequested;
+            interrupted.Cancel();
+        }
+        Console.CancelKeyPress += Interrupt;
+        try
+        {
+            return await run(interrupted.Token);
+        }
+        catch (OperationCanceledException) when (interrupted.IsCancellationRequested)
+        {
+            return ExitCode.Interrupted;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= Interrupt;
+        }
     }
 
     private static T? Find<T>(Exception? ex) where T : Exception => ex switch
@@ -274,6 +298,7 @@ public static class SfxHost
         text.AppendLine("       sfx context <command>                        manage saved contexts");
         text.AppendLine("       sfx ui [<endpoint> | -c <context>]           open the cluster in the browser instead");
         text.AppendLine("       sfx get|describe|health|actions|store ...    read the cluster from scripts (see below)");
+        text.AppendLine("       sfx run|wait|store upload|rm ...             change it from scripts, and wait for it");
         text.AppendLine();
         text.AppendLine("  <endpoint>              host, host:port or URL (default port 19080)");
         text.AppendLine("  --auth <methods>        auth methods, applied in order (default: none)");

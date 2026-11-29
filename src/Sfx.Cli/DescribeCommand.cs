@@ -10,7 +10,8 @@ internal static class DescribeCommand
         usage: sfx describe <entity> [-o text|json]
 
         What the entity's page shows: its details, load, and what it contains.
-        <entity>: cluster, node/<name>, an application or service, partition/<id>, replica/<partition id>/<id> or type/<name>[@<version>].
+        <entity>: cluster, node/<name>, an application or service, partition/<id>, replica/<partition id>/<id>,
+        type/<name>[@<version>], codepackage/<node>/<app>/<service package>/<code package>, upgrade/cluster or upgrade/<app>.
 
           -o text|json    how to print it (default: text); json is what the browser gets for the page
         """;
@@ -69,6 +70,14 @@ internal static class DescribeCommand
                         Print(console, json, versions, () => versions.ForEach(v => Type(console, v, separate: v != versions[0])));
                     }
                     break;
+                case Entity.CodePackage c:
+                    var code = await ActionsCommand.CodePackageAsync(s, c, ct);
+                    Print(console, json, code, () => CodePackage(console, code));
+                    break;
+                case Entity.Upgrade { Of: var of }:
+                    var upgrade = await ActionsCommand.UpgradeAsync(s, of, ct) ?? throw CliFailure.NotFound($"There's no upgrade of {of.Name} on record.");
+                    Print(console, json, upgrade, () => Output.Fields(console, GetCommand.UpgradeColumns.Select(u => (Label(u.Header), u.Cell(upgrade)))));
+                    break;
             }
         };
     }
@@ -84,6 +93,21 @@ internal static class DescribeCommand
             text();
         }
     }
+
+    private static void CodePackage(CliConsole console, CodePackageDto c) => Output.Fields(
+        console,
+        [
+            ("Name", c.Name),
+            ("Version", c.Version),
+            ("Status", c.Status),
+            ("Host", c.HostType),
+            ("Process", c.ProcessId),
+            ("Last exit", c.LastExitCode),
+            ("Activations", $"{c.Activations} ({c.ActivationFailures} failed)"),
+        ]);
+
+    /// <summary>A table header as a field label: "DOMAIN" as "Domain".</summary>
+    private static string Label(string header) => header[..1] + header[1..].ToLowerInvariant();
 
     private static void Cluster(CliConsole console, ClusterDto c)
     {

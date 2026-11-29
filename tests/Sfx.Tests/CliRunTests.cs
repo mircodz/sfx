@@ -1,0 +1,499 @@
+using System.Text.Json.Nodes;
+using Microsoft.ServiceFabric.Common;
+using Sfx.Cli;
+using Sfx.Core;
+using Sfx.Core.Actions;
+using Sfx.Web;
+using static Sfx.Tests.CliTests;
+
+namespace Sfx.Tests;
+
+/// <summary>sfx run, wait and store upload/rm, over a fake cluster.</summary>
+public sealed class CliRunTests : IDisposable
+{
+    private readonly string _scratch = Path.Combine(AppContext.BaseDirectory, "scratch", $"run-{Guid.NewGuid():N}");
+
+    public CliRunTests() => Directory.CreateDirectory(_scratch);
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_scratch))
+        {
+            Directory.Delete(_scratch, recursive: true);
+        }
+    }
+
+    /// <summary>A session as the CLI makes it, polling fast and following for a second at most.</summary>
+    private UiSession Session(FakeCluster cluster, bool readOnly = false)
+    {
+        var session = cluster.Session(readOnly, log: Path.Combine(_scratch, "actions.log"), via: "sfx cli");
+        session.KnowSystemServices(new SystemServices(EventStore: false, RepairManager: false, FaultAnalysis: true));
+        session.FirstPoll = session.PollInterval = TimeSpan.FromMilliseconds(10);
+        session.FollowTimeout = TimeSpan.FromSeconds(1);
+        return session;
+    }
+
+    private static NodeInfo Node(string name, NodeStatus status) => new(name: new NodeName(name), nodeStatus: status, healthState: HealthState.Ok);
+
+    /// <summary>Nodes that deactivate: _Node_0 reaches <paramref name="reached"/> once asked to.</summary>
+    private static FakeCluster Deactivating(NodeStatus reached, List<object?[]> calls)
+    {
+        var status = NodeStatus.Up;
+        return Cluster()
+            .OnCall("DisableNodeAsync", args =>
+            {
+                calls.Add(args);
+                status = reached;
+            })
+            .On("GetNodeInfoAsync", _ => Node("_Node_0", status));
+    }
+
+    [Fact]
+    public async Task Run_deactivates_a_node_with_the_intent_given_and_logs_it_as_from_the_cli()
+    {
+        var calls = new List<object?[]>();
+        var session = Session(Deactivating(NodeStatus.Disabled, calls));
+
+        var result = await Run(session, "run", "node.deactivate", "--arg", "intent=restart", "--yes", "node/_Node_0");
+
+        Assert.Equal((0, ""), (result.Code, result.Error));
+        Assert.Equal("Deactivate _Node_0 (restart): running.\n", result.Out);
+        Assert.Equal(DeactivationIntent.Restart, ((DeactivationIntentDescription)Assert.Single(calls)[1]!).DeactivationIntent);
+        var entry = session.ReadLog(10).First();
+        Assert.Equal(("Deactivate _Node_0 (restart)", "ok", "sfx cli"), (entry.Action, entry.Outcome, entry.Via));
+    }
+
+    /// <summary>fabric:/orders/Counter with its one partition, its two replicas and what the detail reads around them.</summary>
+    private static FakeCluster Placed() => Partitioned()
+        .On("GetServiceDescriptionAsync", new StatefulServiceDescription(
+            new ServiceName("fabric:/orders/Counter"),
+            "CounterType",
+            new SingletonPartitionSchemeDescription(),
+            targetReplicaSetSize: 3,
+            minReplicaSetSize: 2,
+            hasPersistedState: true))
+        .On("GetServiceHealthAsync", new ServiceHealth(HealthState.Ok))
+        .On("GetPartitionHealthAsync", new PartitionHealth(HealthState.Ok))
+        .On("GetPartitionLoadInformationAsync", new PartitionLoadInformation());
+
+    [Fact]
+    public async Task Run_moves_a_replica_to_the_node_given()
+    {
+        var cluster = Placed().OnCall("MoveSecondaryReplicaAsync");
+
+        var result = await Run(Session(cluster), "run", "replica.move", $"replica/{CliTests.PartitionId}/2", "--arg", "node=_Node_0", "--yes");
+
+        Assert.Equal((0, ""), (result.Code, result.Error));
+        Assert.Equal("Move activesecondary replica 2 from _Node_1 to _Node_0: running.\n", result.Out);
+        Assert.Equal(["_Node_1", "_Node_0"], cluster.CallsTo("MoveSecondaryReplicaAsync").Single()[1..3].Select(n => n!.ToString()));
+    }
+
+    [Fact]
+    public async Task Run_scales_a_service()
+    {
+        var cluster = Placed().OnCall("UpdateServiceAsync");
+
+        var result = await Run(Session(cluster), "run", "service.scale", "fabric:/orders/Counter", "--arg", "count=5", "--yes");
+
+        Assert.Equal((0, ""), (result.Code, result.Error));
+        Assert.Equal("Scale fabric:/orders/Counter to 5 replicas (min 2): running.\n", result.Out);
+        var update = (StatefulServiceUpdateDescription)cluster.CallsTo("UpdateServiceAsync").Single()[1]!;
+        Assert.Equal(5, update.TargetReplicaSetSize);
+    }
+
+    private const string Manifest = """
+        <ApplicationManifest xmlns="http://schemas.microsoft.com/2011/01/fabric" ApplicationTypeName="OrdersType" ApplicationTypeVersion="2.0.0">
+          <Parameters>
+            <Parameter Name="Greeting" DefaultValue="hi" />
+            <Parameter Name="Size" DefaultValue="3" />
+            <Parameter Name="Color" DefaultValue="blue" />
+          </Parameters>
+        </ApplicationManifest>
+        """;
+
+    /// <summary>fabric:/orders at 1.0.0 with Greeting, Size and Color set, and 2.0.0 provisioned.</summary>
+    private static FakeCluster Upgradable()
+    {
+        var defaults = new Dictionary<string, string> { ["Greeting"] = "hi", ["Size"] = "3", ["Color"] = "blue" };
+        var current = new Dictionary<string, string> { ["Greeting"] = "hey", ["Size"] = "5", ["Color"] = "red" };
+        return Cluster()
+            .On("GetApplicationInfoAsync", new ApplicationInfo("orders", new ApplicationName("fabric:/orders"), "OrdersType", "1.0.0", parameters: current))
+            .Paged(
+                "GetApplicationTypeInfoListByNameAsync",
+                new ApplicationTypeInfo("OrdersType", "1.0.0", defaults, ApplicationTypeStatus.Available),
+                new ApplicationTypeInfo("OrdersType", "2.0.0", defaults, ApplicationTypeStatus.Available))
+            .On("GetApplicationManifestAsync", new ApplicationTypeManifest(Manifest))
+            .On("GetClusterManifestAsync", new ClusterManifest("<ClusterManifest xmlns=\"http://schemas.microsoft.com/2011/01/fabric\" />"))
+            .On("GetApplicationUpgradeAsync", new ApplicationUpgradeProgressInfo(upgradeState: UpgradeState.RollingForwardCompleted))
+            .OnCall("StartApplicationUpgradeAsync");
+    }
+
+    [Fact]
+    public async Task Run_upgrades_an_application_keeping_the_parameters_not_given_unless_reset()
+    {
+        var cluster = Upgradable();
+
+        var result = await Run(
+            Session(cluster),
+            "run",
+            "application.upgrade",
+            "fabric:/orders",
+            "--arg",
+            "version=2.0.0",
+            "--arg",
+            "param.Greeting=hello",
+            "--reset-param",
+            "Color",
+            "--yes");
+
+        Assert.Equal((0, ""), (result.Code, result.Error));
+        var upgrade = (ApplicationUpgradeDescription)cluster.CallsTo("StartApplicationUpgradeAsync").Single()[1]!;
+        Assert.Equal(new Dictionary<string, string> { ["Greeting"] = "hello", ["Size"] = "5" }, upgrade.Parameters);
+        Assert.Equal("2.0.0", upgrade.TargetApplicationTypeVersion);
+    }
+
+    [Fact]
+    public async Task Run_refuses_parameters_the_target_version_lacks_before_upgrading()
+    {
+        var cluster = Upgradable();
+
+        var unknown = await Run(Session(cluster), "run", "application.upgrade", "fabric:/orders", "--arg", "version=2.0.0", "--arg", "param.Nope=1", "--yes");
+        var missing = await Run(Session(cluster), "run", "application.upgrade", "fabric:/orders", "--arg", "version=9.0.0", "--dry-run");
+
+        Assert.Equal((2, "sfx: Version 2.0.0 has no parameter 'Nope'.\n"), (unknown.Code, unknown.Error));
+        Assert.Equal((2, "sfx: Version 9.0.0 of OrdersType isn't provisioned.\n"), (missing.Code, missing.Error));
+        Assert.Empty(cluster.CallsTo("StartApplicationUpgradeAsync"));
+    }
+
+    [Fact]
+    public async Task A_dry_run_describes_the_change_and_changes_and_logs_nothing()
+    {
+        var calls = new List<object?[]>();
+        var session = Session(Deactivating(NodeStatus.Disabled, calls));
+
+        var text = await Run(session, "run", "node.deactivate", "node/_Node_0", "--dry-run");
+        var json = await Run(session, "run", "node.deactivate", "node/_Node_0", "--dry-run", "-o", "json");
+
+        Assert.Equal((0, "Deactivate _Node_0 (pause): dry-run. Nothing changed.\n"), (text.Code, text.Out));
+        Assert.Equal("dry-run", (string?)JsonNode.Parse(json.Out)!["state"]);
+        Assert.Empty(calls);
+        Assert.Empty(session.ReadLog(10));
+        Assert.Empty(session.GetOperations());
+    }
+
+    [Fact]
+    public async Task Off_a_terminal_a_change_needs_yes()
+    {
+        var calls = new List<object?[]>();
+
+        var result = await Run(Session(Deactivating(NodeStatus.Disabled, calls)), "run", "node.deactivate", "node/_Node_0");
+
+        Assert.Equal((3, "sfx: Deactivate _Node_0 (pause): pass --yes to confirm it; there's no terminal to ask.\n"), (result.Code, result.Error));
+        Assert.Empty(calls);
+    }
+
+    [Fact]
+    public async Task On_a_terminal_a_change_is_asked_about_first()
+    {
+        var calls = new List<object?[]>();
+        var cluster = Deactivating(NodeStatus.Disabled, calls);
+
+        var yes = await Ask(Session(cluster), "y\n", "run", "node.deactivate", "node/_Node_0");
+        var no = await Ask(Session(cluster), "\n", "run", "node.deactivate", "node/_Node_0");
+
+        Assert.Equal(0, yes.Code);
+        Assert.StartsWith("Pause stops placing replicas on it", yes.Error);
+        Assert.EndsWith("test: Deactivate _Node_0 (pause)? [y/N] ", yes.Error);
+        Assert.Equal((3, "sfx: Not confirmed; nothing changed.\n"), (no.Code, no.Error[no.Error.IndexOf("sfx:", StringComparison.Ordinal)..]));
+        Assert.Single(calls);
+    }
+
+    [Fact]
+    public async Task A_destructive_change_has_its_name_typed()
+    {
+        var cluster = Store().OnCall("DeleteImageStoreContentAsync");
+
+        var wrong = await Ask(Session(cluster), "logs\n", "run", "store.delete", "store:/Logs");
+        var typed = await Ask(Session(cluster), "Logs\n", "store", "rm", "store:/Logs");
+        var yes = await Run(Session(cluster), "store", "rm", "store:/Logs", "--yes");
+
+        Assert.Equal(3, wrong.Code);
+        Assert.Contains("test: Delete Logs from the image store. Type Logs to confirm: ", wrong.Error);
+        Assert.Equal((0, "Delete Logs from the image store: done. Requested.\n"), (typed.Code, typed.Out));
+        Assert.Equal(0, yes.Code);
+        Assert.Equal(["Logs", "Logs"], cluster.CallsTo("DeleteImageStoreContentAsync").Select(a => a[0]));
+    }
+
+    [Fact]
+    public async Task An_action_not_offered_on_the_entity_is_refused_saying_why()
+    {
+        var session = Session(Cluster());
+
+        var kind = await Run(session, "run", "node.deactivate", "fabric:/orders", "--yes");
+        var state = await Run(session, "run", "node.activate", "node/_Node_0", "--yes");
+        var readOnly = await Run(Session(Cluster(), readOnly: true), "run", "node.deactivate", "node/_Node_0", "--yes");
+
+        Assert.Equal((3, "sfx: node.deactivate acts on a node, and fabric:/orders is an application.\n"), (kind.Code, kind.Error));
+        Assert.Equal(3, state.Code);
+        Assert.Equal("sfx: node.activate doesn't apply to node/_Node_0 as it is now; sfx actions node/_Node_0 lists what does.\n", state.Error);
+        Assert.Equal((3, "sfx: test is read-only; it changes nothing.\n"), (readOnly.Code, readOnly.Error));
+    }
+
+    [Fact]
+    public async Task An_unknown_action_is_a_usage_error_naming_close_ones()
+    {
+        var result = await Run(null, "run", "node.reboot", "node/_Node_0");
+
+        Assert.Equal(2, result.Code);
+        Assert.False(result.Connected);
+        Assert.StartsWith("sfx: No action 'node.reboot'; did you mean node.activate, node.deactivate, ", result.Error);
+    }
+
+    [Theory]
+    [InlineData("--arg", "colour=red", "node.deactivate takes no colour")]
+    [InlineData("--arg", "intent=nap", "intent is one of Pause, Restart, not 'nap'")]
+    [InlineData("--reset-param", "Greeting", "node.deactivate has no application parameters to reset")]
+    public async Task Inputs_are_checked_before_anything_runs(string option, string value, string why)
+    {
+        var calls = new List<object?[]>();
+
+        var result = await Run(Session(Deactivating(NodeStatus.Disabled, calls)), "run", "node.deactivate", "node/_Node_0", option, value, "--yes");
+
+        Assert.Equal((2, $"sfx: {why}; it takes [intent=Pause|Restart].\n"), (result.Code, result.Error));
+        Assert.Empty(calls);
+    }
+
+    [Fact]
+    public async Task A_required_input_left_out_or_a_number_that_isnt_one_is_a_usage_error()
+    {
+        var missing = await Run(Session(Store()), "run", "type.create-application", "type/OrdersType@1.0.0", "--yes");
+        var number = await Run(Session(Placed()), "run", "service.scale", "fabric:/orders/Counter", "--arg", "count=many", "--yes");
+
+        Assert.Equal((2, "sfx: type.create-application needs name; it takes name=<text>.\n"), (missing.Code, missing.Error));
+        Assert.Equal((2, "sfx: count is a whole number, not 'many'; it takes [count=<number>] [min=<number>].\n"), (number.Code, number.Error));
+    }
+
+    [Fact]
+    public async Task Inputs_come_from_a_file_with_the_keys_actions_lists()
+    {
+        var calls = new List<object?[]>();
+        var file = Path.Combine(_scratch, "args.json");
+        await File.WriteAllTextAsync(file, """{ "intent": "Restart" }""");
+
+        var result = await Run(Session(Deactivating(NodeStatus.Disabled, calls)), "run", "node.deactivate", "node/_Node_0", "--args-file", file, "--yes");
+
+        Assert.Equal(0, result.Code);
+        Assert.Equal(DeactivationIntent.Restart, ((DeactivationIntentDescription)Assert.Single(calls)[1]!).DeactivationIntent);
+    }
+
+    [Fact]
+    public async Task Wait_follows_the_change_until_it_is_done()
+    {
+        var session = Session(Deactivating(NodeStatus.Disabled, []));
+
+        var result = await Run(session, "run", "node.deactivate", "node/_Node_0", "--yes", "--wait", "-o", "json");
+
+        Assert.Equal((0, ""), (result.Code, result.Error));
+        var json = JsonNode.Parse(result.Out)!.AsObject();
+        Assert.Equal(
+            ["action", "entity", "context", "description", "state", "detail", "started", "finished"],
+            json.Select(p => p.Key));
+        Assert.Equal("node.deactivate", (string?)json["action"]);
+        Assert.Equal("node/_Node_0", (string?)json["entity"]);
+        Assert.Equal("done", (string?)json["state"]);
+        Assert.Equal("Node is Disabled.", (string?)json["detail"]);
+        Assert.NotNull(json["finished"]);
+        Assert.Equal(["ok", "done"], session.ReadLog(10).Select(e => e.Outcome));
+    }
+
+    [Fact]
+    public async Task Wait_exits_4_when_the_change_takes_longer()
+    {
+        var result = await Run(Session(Deactivating(NodeStatus.Disabling, [])), "run", "node.deactivate", "node/_Node_0", "--yes", "--wait", "1s");
+
+        Assert.Equal((4, ""), (result.Code, result.Out));
+        Assert.Equal("sfx: Deactivate _Node_0 (pause): not done within 1s; it may still be going on.\n", result.Error);
+    }
+
+    [Fact]
+    public async Task Wait_exits_1_when_the_change_fails()
+    {
+        var cluster = Upgradable().On("GetApplicationUpgradeAsync", _ => new ApplicationUpgradeProgressInfo(
+            targetApplicationTypeVersion: "2.0.0",
+            upgradeState: UpgradeState.RollingBackCompleted,
+            startTimestampUtc: DateTime.UtcNow.AddMinutes(1).ToString("o"),
+            failureReason: FailureReason.HealthCheck));
+
+        var result = await Run(Session(cluster), "run", "application.upgrade", "fabric:/orders", "--arg", "version=2.0.0", "--yes", "--wait");
+
+        Assert.Equal((1, ""), (result.Code, result.Out));
+        Assert.StartsWith("sfx: Upgrade fabric:/orders to 2.0.0", result.Error);
+        Assert.EndsWith(": failed. Rolled back: HealthCheck.\n", result.Error);
+    }
+
+    [Fact]
+    public async Task Wait_healthy_returns_once_it_is_and_exits_4_when_it_never_is()
+    {
+        var session = Session(Cluster());
+
+        var healthy = await Run(session, "wait", "fabric:/orders", "--healthy");
+        var warning = await Run(session, "wait", "--healthy", "node/_Node_1", "--timeout", "1s");
+
+        Assert.Equal((0, "fabric:/orders: Healthy.\n"), (healthy.Code, healthy.Out));
+        Assert.Equal((4, "sfx: node/_Node_1: not healthy after 1s (Warning).\n"), (warning.Code, warning.Error));
+    }
+
+    [Fact]
+    public async Task Wait_gone_returns_once_the_cluster_no_longer_has_it()
+    {
+        var asked = 0;
+        var cluster = Cluster().On("GetApplicationInfoAsync", _ => ++asked < 3 ? Orders : null);
+
+        var result = await Run(Session(cluster), "wait", "fabric:/orders", "--gone");
+
+        Assert.Equal((0, "fabric:/orders: Gone.\n"), (result.Code, result.Out));
+        Assert.Equal(3, asked);
+    }
+
+    private static ApplicationUpgradeProgressInfo Upgrade(UpgradeState state) =>
+        new(
+            targetApplicationTypeVersion: "2.0.0",
+            upgradeState: state,
+            nextUpgradeDomain: "UD1",
+            startTimestampUtc: "2026-01-02T03:04:05Z",
+            failureReason: FailureReason.HealthCheck);
+
+    [Fact]
+    public async Task Wait_upgraded_follows_the_upgrade_and_exits_1_when_it_rolled_back()
+    {
+        var states = new Queue<UpgradeState>([UpgradeState.RollingForwardInProgress, UpgradeState.RollingForwardCompleted]);
+        var done = Cluster().On("GetApplicationUpgradeAsync", _ => Upgrade(states.Count > 1 ? states.Dequeue() : states.Peek()));
+        var rolledBack = Cluster().On("GetApplicationUpgradeAsync", Upgrade(UpgradeState.RollingBackCompleted));
+
+        var completed = await Run(Session(done), "wait", "upgrade/fabric:/orders", "--upgraded");
+        var failed = await Run(Session(rolledBack), "wait", "fabric:/orders", "--upgraded");
+
+        Assert.Equal((0, "upgrade/fabric:/orders: Upgrade completed.\n"), (completed.Code, completed.Out));
+        Assert.Equal((1, "sfx: fabric:/orders: Rolled back: HealthCheck.\n"), (failed.Code, failed.Error));
+    }
+
+    [Fact]
+    public async Task Wait_placed_returns_once_every_partition_has_its_target_count_ready()
+    {
+        var replicas = new List<ReplicaInfo> { Replica(1, "_Node_0", ReplicaRole.Primary), Replica(2, "_Node_1", ReplicaRole.ActiveSecondary) };
+        var asked = 0;
+        var cluster = Placed().On("GetReplicaInfoListAsync", _ =>
+        {
+            if (++asked == 3)
+            {
+                replicas.Add(Replica(3, "_Node_2", ReplicaRole.ActiveSecondary));
+            }
+            return new PagedData<ReplicaInfo>(new ContinuationToken(""), [.. replicas]);
+        });
+
+        var service = await Run(Session(cluster), "wait", "fabric:/orders/Counter", "--placed");
+        var partition = await Run(Session(cluster), "wait", $"partition/{CliTests.PartitionId}", "--placed");
+
+        Assert.Equal((0, ""), (service.Code, service.Error));
+        Assert.StartsWith("fabric:/orders/Counter: ", service.Out);
+        Assert.Equal(0, partition.Code);
+    }
+
+    private static StatefulServiceReplicaInfo Replica(long id, string node, ReplicaRole role) =>
+        new(ReplicaStatus.Ready, HealthState.Ok, new NodeName(node), $"addr{id}", replicaRole: role, replicaId: new ReplicaId(id));
+
+    [Theory]
+    [InlineData("Wait for what? Give --healthy, --upgraded, --placed or --gone.", "wait", "fabric:/orders")]
+    [InlineData("--healthy or --gone: sfx wait waits for one condition.", "wait", "fabric:/orders", "--healthy", "--gone")]
+    [InlineData("Only a service or a partition is placed, and node/_Node_0 is neither.", "wait", "node/_Node_0", "--placed")]
+    [InlineData("--timeout expects a time like 90s, 10m or 2h, got 'soon'.", "wait", "fabric:/orders", "--gone", "--timeout", "soon")]
+    public async Task Wait_usage_errors_exit_2(string error, params string[] args)
+    {
+        var result = await Run(Session(Cluster()), args);
+
+        Assert.Equal((2, $"sfx: {error}\n"), (result.Code, result.Error));
+    }
+
+    [Fact]
+    public async Task Store_upload_copies_a_local_folder_and_logs_it()
+    {
+        var package = Directory.CreateDirectory(Path.Combine(_scratch, "OrdersPkg"));
+        await File.WriteAllTextAsync(Path.Combine(package.FullName, "ApplicationManifest.xml"), "<ApplicationManifest />");
+        var cluster = Store().OnCall("UploadFileAsync");
+        var session = Session(cluster);
+
+        var dry = await Run(session, "store", "upload", package.FullName, "--dry-run");
+        var result = await Run(session, "store", "upload", package.FullName, "store:/Orders/1.0", "--yes");
+
+        Assert.Equal((0, $"Upload {package.FullName} to store:/OrdersPkg: dry-run. Nothing changed.\n"), (dry.Code, dry.Out));
+        Assert.Equal((0, $"Upload {package.FullName} to store:/Orders/1.0: done. Uploaded to Orders/1.0.\n"), (result.Code, result.Out));
+        Assert.Contains(cluster.CallsTo("UploadFileAsync"), a => (string?)a[1] == "Orders/1.0/ApplicationManifest.xml");
+        Assert.Equal(
+            [($"Upload {package.FullName} to store:/Orders/1.0", "ok"), ($"Upload {package.FullName} to store:/Orders/1.0", "done")],
+            session.ReadLog(10).Select(e => (e.Action, e.Outcome)));
+    }
+
+    [Fact]
+    public async Task Store_rm_is_run_store_delete()
+    {
+        var cluster = Store().OnCall("DeleteImageStoreContentAsync");
+
+        var result = await Run(Session(cluster), "store", "rm", "Logs", "--yes", "-o", "json");
+
+        Assert.Equal(0, result.Code);
+        var json = JsonNode.Parse(result.Out)!;
+        Assert.Equal(("store.delete", "store:/Logs", "done"), ((string?)json["action"], (string?)json["entity"], (string?)json["state"]));
+    }
+
+    [Fact]
+    public async Task Actions_lists_inputs_as_run_takes_them()
+    {
+        var node = await Run(Session(Cluster()), "actions", "node/_Node_0");
+        var app = await Run(Session(Upgradable()), "actions", "fabric:/orders");
+
+        Assert.Contains("[intent=Pause|Restart]", node.Out);
+        Assert.Contains("[version=<version>] [mode=monitored-rollback|monitored-manual|unmonitored-auto|unmonitored-manual]", app.Out);
+        Assert.Contains("[param.<name>=<value>]", app.Out);
+    }
+
+    [Theory]
+    [InlineData(new[] { "run", "a", "--wait", "e" }, 600, new[] { "run", "a", "e" })]
+    [InlineData(new[] { "run", "a", "--wait", "90s", "e" }, 90, new[] { "run", "a", "e" })]
+    [InlineData(new[] { "run", "a", "e", "--wait=2h" }, 7200, new[] { "run", "a", "e" })]
+    public void Wait_takes_a_time_only_when_one_follows(string[] args, int seconds, string[] rest)
+    {
+        var (options, left) = CliOptions.Split(args);
+
+        Assert.Equal(TimeSpan.FromSeconds(seconds), options.Wait);
+        Assert.Equal(rest, left);
+    }
+
+    [Fact]
+    public void Code_packages_and_upgrades_are_named_like_the_rest()
+    {
+        var code = Assert.IsType<EntityRef.CodePackage>(EntityRef.Parse("codepackage/_Node_0/shop/orders/CounterPkg/Code"));
+
+        Assert.Equal(("_Node_0", "fabric:/shop/orders", "CounterPkg", "Code"), (code.NodeName, code.App.Name, code.ServicePackage, code.Name));
+        Assert.IsType<EntityRef.Cluster>(Assert.IsType<EntityRef.Upgrade>(EntityRef.Parse("upgrade/cluster")).Of);
+        Assert.Equal("fabric:/orders", Assert.IsType<EntityRef.Named>(Assert.IsType<EntityRef.Upgrade>(EntityRef.Parse("upgrade/fabric:/orders")).Of).Name);
+        Assert.Equal(2, Assert.Throws<CliFailure>(() => EntityRef.Parse("codepackage/_Node_0/CounterPkg/Code")).Code);
+        Assert.Equal(2, Assert.Throws<CliFailure>(() => EntityRef.Parse("upgrade/node/_Node_0")).Code);
+    }
+
+    [Fact]
+    public async Task An_upgrade_is_described_and_offers_its_actions()
+    {
+        var cluster = Upgradable().On("GetApplicationUpgradeAsync", Upgrade(UpgradeState.RollingForwardPending)).OnCall("ResumeApplicationUpgradeAsync");
+        var session = Session(cluster);
+
+        var describe = await Run(session, "describe", "upgrade/fabric:/orders");
+        var actions = await Run(session, "actions", "upgrade/fabric:/orders");
+        var resume = await Run(session, "run", "upgrade.resume", "upgrade/fabric:/orders", "--yes");
+
+        Assert.Contains("Version:  1.0.0 -> 2.0.0\nMode:     UnmonitoredAuto\nState:    RollingForwardPending\n", describe.Out);
+        Assert.Contains("upgrade.resume ", actions.Out);
+        Assert.Contains("upgrade.rollback ", actions.Out);
+        Assert.Equal((0, ""), (resume.Code, resume.Error));
+        Assert.Equal("UD1", ((ResumeApplicationUpgradeDescription)cluster.CallsTo("ResumeApplicationUpgradeAsync").Single()[1]!).UpgradeDomainName);
+    }
+}

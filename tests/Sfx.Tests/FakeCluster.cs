@@ -26,8 +26,9 @@ public sealed class FakeCluster
         new(new ClusterContext("test", "localhost", [], new AuthOptions(), readOnly, power), new Uri("http://localhost:19080"), new ClusterQueries(Client));
 
     /// <summary>The browser's session on <see cref="Connection"/>, logging to <paramref name="log"/> or a fresh temporary file.</summary>
-    public UiSession Session(bool readOnly = false, bool power = false, string? log = null) =>
-        new(Connection(readOnly, power), new ActionLog(log ?? Path.Combine(Path.GetTempPath(), $"sfx-test-{Guid.NewGuid():N}.log")), "0.0.0");
+    /// <param name="via">The front end the action log marks entries as from; null for the UIs.</param>
+    public UiSession Session(bool readOnly = false, bool power = false, string? log = null, string? via = null) =>
+        new(Connection(readOnly, power), new ActionLog(log ?? Path.Combine(Path.GetTempPath(), $"sfx-test-{Guid.NewGuid():N}.log"), via), "0.0.0");
 
     /// <summary>Answers an async method with what <paramref name="answer"/> returns (or throws), given its arguments.</summary>
     public FakeCluster On(string method, Func<object?[], object?> answer)

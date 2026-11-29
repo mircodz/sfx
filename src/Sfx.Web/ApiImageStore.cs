@@ -385,7 +385,7 @@ internal static class ApiImageStore
     }
 
     /// <summary>Reports on the uploading thread, never going backwards (files upload in parallel).</summary>
-    private sealed class Reporter(Action<UploadProgress> report) : IProgress<UploadProgress>
+    internal sealed class Reporter(Action<UploadProgress> report) : IProgress<UploadProgress>
     {
         private readonly Lock _lock = new();
         private UploadProgress? _last;

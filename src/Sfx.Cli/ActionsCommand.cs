@@ -55,7 +55,7 @@ internal static class ActionsCommand
         {
             case Entity.Cluster:
                 var cluster = ApiReads.ClusterAsync(s, ct);
-                var upgrade = (await ApiReads.UpgradesAsync(s, ct)).FirstOrDefault(u => u.Kind == "cluster");
+                var upgrade = await UpgradeAsync(s, entity, ct);
                 return [.. (await cluster).Actions, .. upgrade?.Actions ?? []];
             case Entity.Node n:
                 var node = (await ApiReads.NodesAsync(s, ct)).FirstOrDefault(x => x.Name == n.NodeName)
@@ -83,9 +83,32 @@ internal static class ActionsCommand
                 };
             case Entity.StorePath { Path: var path }:
                 return await StoreActionsAsync(s, path, ct);
+            case Entity.CodePackage c:
+                return (await CodePackageAsync(s, c, ct)).Actions;
+            case Entity.Upgrade { Of: var of }:
+                return (await UpgradeAsync(s, of, ct))?.Actions ?? [];
             default:
                 return [];
         }
+    }
+
+    /// <summary>The upgrade of the cluster or of an application, if there's one on record.</summary>
+    internal static async Task<UpgradeDto?> UpgradeAsync(UiSession s, Entity of, CancellationToken ct) => of is Entity.Application app
+        ? (await ApiReads.ApplicationAsync(s, app.Id, ct)).Upgrade
+        : (await ApiReads.UpgradesAsync(s, ct)).FirstOrDefault(u => u.Kind == "cluster");
+
+    internal static async Task<CodePackageDto> CodePackageAsync(UiSession s, Entity.CodePackage c, CancellationToken ct)
+    {
+        var found = (await ApiPackages.PackagesAsync(s, c.NodeName, ct))
+            .Where(p => p.ApplicationId == c.App.Id && p.ServicePackage == c.ServicePackage)
+            .SelectMany(p => p.CodePackages.Where(x => x.Name == c.CodePackageName))
+            .ToList();
+        return found switch
+        {
+            [var one] => one,
+            [] => throw CliFailure.NotFound($"{c.NodeName} runs no code package {c.CodePackageName} of {c.App.AppName}'s {c.ServicePackage}."),
+            _ => throw CliFailure.Usage($"{c.Name} runs {found.Count} times (one per activation); restart it from the browser or terminal UI."),
+        };
     }
 
     private static async Task<IReadOnlyList<ActionDto>> StoreActionsAsync(UiSession s, string path, CancellationToken ct)
@@ -102,10 +125,20 @@ internal static class ActionsCommand
             ?? throw CliFailure.NotFound($"There's no {normal} in the image store.");
     }
 
-    /// <summary>What <c>--arg</c> takes: <c>key=&lt;kind&gt;</c>, or the choices.</summary>
-    internal static string Arguments(ActionDto action) => string.Join(' ', action.Inputs.Select(i => i.Choices is { Count: > 0 } choices
-        ? $"{i.Name}={string.Join('|', choices.Select(c => c.Value))}"
-        : $"{i.Name}=<{i.Kind}>"));
+    /// <summary>What <c>--arg</c> takes: <c>key=&lt;kind&gt;</c> or the choices, in brackets when it may be left out.</summary>
+    internal static string Arguments(ActionDto action) => string.Join(' ', action.Inputs.Select(Argument));
+
+    private static string Argument(ActionInputDto input)
+    {
+        var values = input switch
+        {
+            { Kind: "parameters" } => "param.<name>=<value>",
+            { Choices: { Count: > 0 } choices } => $"{RunInputs.Key(input.Name)}={string.Join('|', choices.Select(c => c.Value))}",
+            { Kind: "flag" } => $"{input.Name}=true|false",
+            _ => $"{RunInputs.Key(input.Name)}=<{input.Kind}>",
+        };
+        return input.Required ? values : $"[{values}]";
+    }
 
     private static readonly Column<ActionDto>[] Columns =
     [
