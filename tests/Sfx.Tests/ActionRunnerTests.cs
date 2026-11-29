@@ -85,7 +85,7 @@ public sealed class ActionRunnerTests
     }
 
     [Fact]
-    public void The_log_marks_the_front_end_that_asked_for_it()
+    public void The_log_marks_the_front_end_that_asked_for_it_after_the_user_keeping_six_fields()
     {
         var path = Path.Combine(Path.GetTempPath(), $"sfx-via-{Guid.NewGuid():N}.log");
         try
@@ -93,8 +93,12 @@ public sealed class ActionRunnerTests
             new ActionLog(path).Append("dev", "http://dev/", "Restart replica 1", "ok");
             new ActionLog(path, "sfx cli").Append("dev", "http://dev/", "Restart replica 2", "ok");
 
-            Assert.Equal([null, "sfx cli"], new ActionLog(path).ReadLast().Select(e => e.Via));
-            Assert.EndsWith("\tok\tsfx cli", File.ReadLines(path).Last());
+            var entries = new ActionLog(path).ReadLast();
+            var line = File.ReadLines(path).Last().Split('\t');
+
+            Assert.Equal([(Environment.UserName, null), (Environment.UserName, "sfx cli")], entries.Select(e => (e.User, e.Via)));
+            Assert.Equal(6, line.Length);
+            Assert.Equal($"{Environment.UserName} (sfx cli)", line[1]);
         }
         finally
         {

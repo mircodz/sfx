@@ -133,7 +133,10 @@ public sealed record ActionLogEntry(DateTimeOffset Time, string User, string Con
 }
 
 /// <summary>Appends one line per action taken to a file, so there's a record of what was changed, where and when.</summary>
-/// <param name="via">Marks each line with the front end that wrote it, as a last field; the UIs leave it out.</param>
+/// <param name="via">
+/// Marks each line with the front end that wrote it, after the user: <c>mirco (sfx cli)</c>. The UIs leave it out. Lines keep
+/// their six fields, so versions that don't know the mark read it as part of the user.
+/// </param>
 public sealed class ActionLog(string path, string? via = null)
 {
     private const string TimeFormat = "yyyy-MM-ddTHH:mm:sszzz";
@@ -150,13 +153,13 @@ public sealed class ActionLog(string path, string? via = null)
         string[] fields =
         [
             entry.Time.ToString(TimeFormat, CultureInfo.InvariantCulture),
-            entry.User,
+            via is null ? entry.User : $"{entry.User} ({via})",
             entry.Context,
             entry.Endpoint,
             entry.Action,
             entry.Outcome,
         ];
-        File.AppendAllText(path, string.Join('\t', via is null ? fields : [.. fields, via]) + Environment.NewLine);
+        File.AppendAllText(path, string.Join('\t', fields) + Environment.NewLine);
         return entry;
     }
 
@@ -187,9 +190,17 @@ public sealed class ActionLog(string path, string? via = null)
     private static ActionLogEntry? Parse(string line)
     {
         var fields = line.Split('\t');
-        return fields.Length is 6 or 7
-            && DateTimeOffset.TryParseExact(fields[0], TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)
-            ? new ActionLogEntry(time, fields[1], fields[2], fields[3], fields[4], fields[5], fields.ElementAtOrDefault(6))
-            : null;
+        if (fields.Length != 6 || !DateTimeOffset.TryParseExact(fields[0], TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
+        {
+            return null;
+        }
+        var (user, via) = UserAndVia(fields[1]);
+        return new ActionLogEntry(time, user, fields[2], fields[3], fields[4], fields[5], via);
     }
+
+    /// <summary><c>mirco (sfx cli)</c> as the user and the front end.</summary>
+    private static (string User, string? Via) UserAndVia(string field) =>
+        field.LastIndexOf(" (", StringComparison.Ordinal) is var open and > 0 && field.EndsWith(')')
+            ? (field[..open], field[(open + 2)..^1])
+            : (field, null);
 }
