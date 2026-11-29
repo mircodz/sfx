@@ -11,6 +11,13 @@
         <WorkingFolder>CodePackage</WorkingFolder>
       </ExeHost>
     </EntryPoint>
+    <!-- The 8 demo applications run 40 of these on one 16 GB VM; .NET's defaults size each for the whole machine. -->
+    <EnvironmentVariables>
+      <EnvironmentVariable Name="DOTNET_GCgen0size" Value="0x400000" />
+      <EnvironmentVariable Name="DOTNET_GCHeapHardLimit" Value="0x6000000" />
+      <EnvironmentVariable Name="DOTNET_gcConcurrent" Value="0" />
+      <EnvironmentVariable Name="DOTNET_GCConserveMemory" Value="7" />
+    </EnvironmentVariables>
   </CodePackage>
   <ConfigPackage Name="Config" Version="1.0.0" />
   <Resources>
