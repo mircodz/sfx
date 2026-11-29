@@ -49,7 +49,7 @@ public static class Settle
         }
 
         var at = AtScale(requested, partitions);
-        var detail = $"{at} of {partitions.Count} partitions at {requested} {(stateful ? "replicas" : "instances")}.";
+        var detail = $"{at} of {Catalogue.Count(partitions.Count, "partition")} at {Catalogue.Count(requested, stateful ? "replica" : "instance")}.";
         return partitions.Count > 0 && at == partitions.Count ? (Done, detail) : (Running, detail);
     }
 
@@ -95,7 +95,7 @@ public static class Settle
         "RollingBackInProgress" => (Running, Reason("Rolling back", failureReason)),
         "Failed" => (Failed, Reason("Failed", failureReason)),
         "RollingForwardPending" => (Running, $"Waiting to be resumed into UD {nextDomain}."),
-        _ => (Running, $"UD {(currentDomain.Length > 0 ? currentDomain : "-")}, {domainsDone} of {domains} domains done."),
+        _ => (Running, $"UD {(currentDomain.Length > 0 ? currentDomain : "-")}, {domainsDone} of {Catalogue.Count(domains, "domain")} done."),
     };
 
     /// <summary>An upgrade going forward, as its report says.</summary>
