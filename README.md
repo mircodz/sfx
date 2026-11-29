@@ -28,6 +28,7 @@ sfx <endpoint> [--auth <methods>] [options]
 sfx context <command>
 sfx ui [<endpoint> | -c <context>]
 sfx get|describe|health|actions|store ...
+sfx run|wait|store upload|rm ...
 ```
 
 ```bash
@@ -91,9 +92,23 @@ sfx actions node/_Node_0             # what can be done to it; runs nothing
 sfx store du store:/Store
 ```
 
-Exit codes: 0 ok, 1 the cluster call failed or found nothing, 2 usage or invalid input, 3 refused or the cluster's state
-is in the way, 4 no answer in time, 5 couldn't connect or sign in. Errors go to stderr. `sfx <command> --help` has the
-details.
+`run <action> <entity>` runs any action `sfx actions` lists, with the same checks as the UIs and logged in the same
+action log (marked as from the CLI). Inputs are `--arg key=value` (`param.<name>=<value>` for application parameters) or
+`--args-file`. On a terminal it asks first; elsewhere it needs `--yes`. `--dry-run` checks and describes the change
+without making it. It returns once the cluster accepted the change; `--wait [<time>]` follows it to the end. `wait`
+waits for an entity to be healthy, upgraded, placed or gone; `store upload` copies a local folder to the image store.
+
+```bash
+sfx run node.deactivate node/_Node_0 --arg intent=restart --yes --wait 30m
+sfx run application.upgrade fabric:/orders --arg version=2.0.0 --arg param.Greeting=hello --dry-run
+sfx get nodes -o name --health error | xargs -n1 sfx run node.restart --yes
+sfx store upload ./pkg/OrdersType store:/OrdersType_2.0.0 --yes
+sfx wait fabric:/orders --upgraded --timeout 1h
+```
+
+Exit codes: 0 ok, 1 the cluster call failed, found nothing or the change failed, 2 usage or invalid input, 3 refused
+(read-only, not offered, not confirmed) or the cluster's state is in the way, 4 no answer in time or the wait ran out,
+5 couldn't connect or sign in, 130 interrupted. Errors go to stderr. `sfx <command> --help` has the details.
 
 ### Keys
 
