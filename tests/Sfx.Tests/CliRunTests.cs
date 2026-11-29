@@ -440,7 +440,10 @@ public sealed class CliRunTests : IDisposable
     [InlineData("--healthy or --gone: sfx wait waits for one condition.", "wait", "fabric:/orders", "--healthy", "--gone")]
     [InlineData("Only a service or a partition is placed, and node/_Node_0 is neither.", "wait", "node/_Node_0", "--placed")]
     [InlineData("--timeout expects a time like 90s, 10m or 2h, got 'soon'.", "wait", "fabric:/orders", "--gone", "--timeout", "soon")]
-    public async Task Wait_usage_errors_exit_2(string error, params string[] args)
+    [InlineData("--timeout waits 7d at most, not '8d'.", "wait", "fabric:/orders", "--gone", "--timeout", "8d")]
+    [InlineData("--wait waits 7d at most, not '50d'.", "run", "node.activate", "node/_Node_0", "--wait", "50d")]
+    [InlineData("--wait waits 7d at most, not '99999999999999d'.", "run", "node.activate", "node/_Node_0", "--wait=99999999999999d")]
+    public async Task Wait_and_time_usage_errors_exit_2(string error, params string[] args)
     {
         var result = await Run(Session(Cluster()), args);
 
@@ -493,6 +496,7 @@ public sealed class CliRunTests : IDisposable
     [InlineData(new[] { "run", "a", "--wait", "e" }, 600, new[] { "run", "a", "e" })]
     [InlineData(new[] { "run", "a", "--wait", "90s", "e" }, 90, new[] { "run", "a", "e" })]
     [InlineData(new[] { "run", "a", "e", "--wait=2h" }, 7200, new[] { "run", "a", "e" })]
+    [InlineData(new[] { "run", "a", "e", "--wait", "7d" }, 604800, new[] { "run", "a", "e" })]
     public void Wait_takes_a_time_only_when_one_follows(string[] args, int seconds, string[] rest)
     {
         var (options, left) = CliOptions.Split(args);

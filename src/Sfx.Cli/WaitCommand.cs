@@ -26,7 +26,7 @@ internal static class WaitCommand
                               it waits a minute for one to start, then exits 0 saying none is in progress.
           --placed            a partition, or every partition of a service, has its target replica (or instance) count ready
           --gone              the entity no longer exists; done at once when it doesn't
-          --timeout <time>    how long to wait (default 10m; e.g. 90s, 10m, 2h)
+          --timeout <time>    how long to wait (default 10m, at most 7d; e.g. 90s, 10m, 2h)
 
         Exit codes: 0 it is, 1 the upgrade failed, 4 the time ran out, 130 interrupted.
         """;

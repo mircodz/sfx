@@ -19,7 +19,7 @@ internal sealed class RunCommand(UiSession s, ActionDef definition, CliOptions o
           --reset-param <name>    application.upgrade: put a parameter back to its default; the ones not given keep their values
           --dry-run               check and describe the change, asking the cluster where the action does; change nothing
           --yes                   confirm without asking
-          --wait [<time>]         follow the change until it's done (default 10m; e.g. 90s, 10m, 2h)
+          --wait [<time>]         follow the change until it's done (default 10m, at most 7d; e.g. 90s, 10m, 2h)
           -o text|json            json: {action, entity, context, description, state, detail, started, finished}
 
         Without --wait it returns once the cluster accepted the change. Exit codes: 0 done (or accepted), 1 the change

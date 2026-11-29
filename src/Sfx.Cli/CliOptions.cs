@@ -27,6 +27,9 @@ public sealed record CliOptions(
 {
     public static readonly TimeSpan DefaultWait = TimeSpan.FromMinutes(10);
 
+    /// <summary>7d: well within what a timer takes, and longer than anything worth waiting on.</summary>
+    private const long LongestWait = 7 * 24 * 3600;
+
     private static readonly string[] Conditions = ["healthy", "upgraded", "placed", "gone"];
 
     /// <summary>The first of these options given, as typed, to say it doesn't apply; null when there are none.</summary>
@@ -86,7 +89,7 @@ public sealed record CliOptions(
                     break;
                 case "--wait":
                     // The time is optional, so only a word that reads as one is taken.
-                    var time = inline ?? (i + 1 < args.Count && Time(args[i + 1]) is not null ? args[++i] : null);
+                    var time = inline ?? (i + 1 < args.Count && Seconds(args[i + 1]) is not null ? args[++i] : null);
                     options = options with { Wait = time is null ? DefaultWait : Duration(name, time) };
                     break;
                 case "--timeout":
@@ -107,10 +110,14 @@ public sealed record CliOptions(
     }
 
     /// <summary>"90", "90s", "10m", "2h" or "1d"; null for anything else, zero included.</summary>
-    private static TimeSpan? Time(string text) => ServiceSettings.Seconds(text) is long seconds and > 0 ? TimeSpan.FromSeconds(seconds) : null;
+    private static long? Seconds(string text) => ServiceSettings.Seconds(text) is long seconds and > 0 ? seconds : null;
 
-    private static TimeSpan Duration(string name, string text) =>
-        Time(text) ?? throw CliFailure.Usage($"{name} expects a time like 90s, 10m or 2h, got '{text}'.");
+    private static TimeSpan Duration(string name, string text) => Seconds(text) switch
+    {
+        null => throw CliFailure.Usage($"{name} expects a time like 90s, 10m or 2h, got '{text}'."),
+        > LongestWait => throw CliFailure.Usage($"{name} waits 7d at most, not '{text}'."),
+        var seconds => TimeSpan.FromSeconds(seconds.Value),
+    };
 
     private static HashSet<string> HealthStates(string value)
     {
