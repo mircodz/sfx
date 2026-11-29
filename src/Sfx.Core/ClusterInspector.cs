@@ -22,8 +22,8 @@ public sealed class ClusterInspector(IServiceFabricClient client)
     public Task<NodeInfo> GetNodeAsync(string node, CancellationToken cancellationToken) =>
         Required(() => client.Nodes.GetNodeInfoAsync(new NodeName(node), cancellationToken: cancellationToken), $"There's no node {node} on this cluster.");
 
-    public async Task<HealthReport> GetNodeHealthAsync(string node, CancellationToken cancellationToken) =>
-        HealthReport.From(await client.Nodes.GetNodeHealthAsync(new NodeName(node), cancellationToken: cancellationToken));
+    public Task<HealthReport> GetNodeHealthAsync(string node, CancellationToken cancellationToken) =>
+        HealthAsync(client.Nodes.GetNodeHealthAsync(new NodeName(node), cancellationToken: cancellationToken));
 
     public Task<NodeLoadInfo> GetNodeLoadAsync(string node, CancellationToken cancellationToken) =>
         client.Nodes.GetNodeLoadInfoAsync(new NodeName(node), cancellationToken: cancellationToken);
@@ -33,8 +33,8 @@ public sealed class ClusterInspector(IServiceFabricClient client)
             () => client.Applications.GetApplicationInfoAsync(applicationId, excludeApplicationParameters: false, cancellationToken: cancellationToken),
             $"There's no application {NameOf(applicationId)} on this cluster.");
 
-    public async Task<HealthReport> GetApplicationHealthAsync(string applicationId, CancellationToken cancellationToken) =>
-        HealthReport.From(await client.Applications.GetApplicationHealthAsync(
+    public Task<HealthReport> GetApplicationHealthAsync(string applicationId, CancellationToken cancellationToken) =>
+        HealthAsync(client.Applications.GetApplicationHealthAsync(
             applicationId,
             deployedApplicationsHealthStateFilter: HealthFilter.None,
             servicesHealthStateFilter: HealthFilter.None,
@@ -68,8 +68,8 @@ public sealed class ClusterInspector(IServiceFabricClient client)
     public Task<ServiceDescription> GetServiceDescriptionAsync(string serviceId, CancellationToken cancellationToken) =>
         client.Services.GetServiceDescriptionAsync(serviceId, cancellationToken: cancellationToken);
 
-    public async Task<HealthReport> GetServiceHealthAsync(string serviceId, CancellationToken cancellationToken) =>
-        HealthReport.From(await client.Services.GetServiceHealthAsync(
+    public Task<HealthReport> GetServiceHealthAsync(string serviceId, CancellationToken cancellationToken) =>
+        HealthAsync(client.Services.GetServiceHealthAsync(
             serviceId,
             partitionsHealthStateFilter: HealthFilter.None,
             excludeHealthStatistics: true,
@@ -109,8 +109,8 @@ public sealed class ClusterInspector(IServiceFabricClient client)
             () => client.Partitions.GetPartitionInfoAsync(partitionId, cancellationToken: cancellationToken),
             $"There's no partition {partitionId} on this cluster.");
 
-    public async Task<HealthReport> GetPartitionHealthAsync(PartitionId partitionId, CancellationToken cancellationToken) =>
-        HealthReport.From(await client.Partitions.GetPartitionHealthAsync(
+    public Task<HealthReport> GetPartitionHealthAsync(PartitionId partitionId, CancellationToken cancellationToken) =>
+        HealthAsync(client.Partitions.GetPartitionHealthAsync(
             partitionId,
             replicasHealthStateFilter: HealthFilter.None,
             excludeHealthStatistics: true,
@@ -122,15 +122,15 @@ public sealed class ClusterInspector(IServiceFabricClient client)
     public Task<ReplicaInfo> GetReplicaAsync(PartitionId partitionId, string replicaId, CancellationToken cancellationToken) =>
         client.Replicas.GetReplicaInfoAsync(partitionId, ReplicaId.Parse(replicaId), cancellationToken: cancellationToken);
 
-    public async Task<HealthReport> GetReplicaHealthAsync(PartitionId partitionId, string replicaId, CancellationToken cancellationToken) =>
-        HealthReport.From(await client.Replicas.GetReplicaHealthAsync(partitionId, ReplicaId.Parse(replicaId), cancellationToken: cancellationToken));
+    public Task<HealthReport> GetReplicaHealthAsync(PartitionId partitionId, string replicaId, CancellationToken cancellationToken) =>
+        HealthAsync(client.Replicas.GetReplicaHealthAsync(partitionId, ReplicaId.Parse(replicaId), cancellationToken: cancellationToken));
 
     public Task<ClusterVersion> GetClusterVersionAsync(CancellationToken cancellationToken) =>
         client.Cluster.GetClusterVersionAsync(cancellationToken: cancellationToken);
 
     /// <summary>The cluster's own events and evaluations, without every node's and application's state.</summary>
-    public async Task<HealthReport> GetClusterHealthAsync(CancellationToken cancellationToken) =>
-        HealthReport.From(await client.Cluster.GetClusterHealthAsync(
+    public Task<HealthReport> GetClusterHealthAsync(CancellationToken cancellationToken) =>
+        HealthAsync(client.Cluster.GetClusterHealthAsync(
             nodesHealthStateFilter: HealthFilter.None,
             applicationsHealthStateFilter: HealthFilter.None,
             excludeHealthStatistics: true,
@@ -187,6 +187,19 @@ public sealed class ClusterInspector(IServiceFabricClient client)
     /// The cluster answers a lookup of something that isn't there with nothing at all (HTTP 204) or with a not-found
     /// error, depending on the query; both become a not-found <see cref="SfxException"/> saying what's missing.
     /// </summary>
+    // An entity created moments ago isn't in the health store yet.
+    private static async Task<HealthReport> HealthAsync<T>(Task<T> query) where T : EntityHealth
+    {
+        try
+        {
+            return HealthReport.From(await query);
+        }
+        catch (ServiceFabricException ex) when (ex.ErrorCode == FabricErrorCodes.FABRIC_E_HEALTH_ENTITY_NOT_FOUND)
+        {
+            return new HealthReport(HealthState.Unknown, [], []);
+        }
+    }
+
     internal static async Task<T> Required<T>(Func<Task<T?>> query, string missing) where T : class
     {
         try

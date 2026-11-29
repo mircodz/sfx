@@ -125,3 +125,21 @@ public class DeployedQueryTests
             () => new DeployedQueries(cluster.Client).GetReplicasAsync("_Node_0", "orders", null, default));
     }
 }
+
+public class HealthReadTests
+{
+    [Fact]
+    public async Task An_entity_not_in_the_health_store_yet_is_unknown()
+    {
+        var notYet = new Microsoft.ServiceFabric.Common.Exceptions.ServiceFabricException(
+            "Entity not found in Health Store.",
+            FabricErrorCodes.FABRIC_E_HEALTH_ENTITY_NOT_FOUND,
+            false);
+        var cluster = new FakeCluster().Throws("GetServiceHealthAsync", notYet);
+
+        var health = await new ClusterInspector(cluster.Client).GetServiceHealthAsync("orders~Smoke", default);
+
+        Assert.Equal(HealthState.Unknown, health.State);
+        Assert.Empty(health.Events);
+    }
+}
