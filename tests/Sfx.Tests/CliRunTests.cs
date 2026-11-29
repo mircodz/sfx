@@ -23,13 +23,12 @@ public sealed class CliRunTests : IDisposable
         }
     }
 
-    /// <summary>A session as the CLI makes it, polling fast and following for a second at most.</summary>
+    /// <summary>A session as the CLI makes it, polling fast.</summary>
     private UiSession Session(FakeCluster cluster, bool readOnly = false)
     {
         var session = cluster.Session(readOnly, log: Path.Combine(_scratch, "actions.log"), via: "sfx cli");
         session.KnowSystemServices(new SystemServices(EventStore: false, RepairManager: false, FaultAnalysis: true));
         session.FirstPoll = session.PollInterval = TimeSpan.FromMilliseconds(10);
-        session.FollowTimeout = TimeSpan.FromSeconds(1);
         return session;
     }
 
@@ -307,12 +306,17 @@ public sealed class CliRunTests : IDisposable
     }
 
     [Fact]
-    public async Task Wait_exits_4_when_the_change_takes_longer()
+    public async Task Wait_exits_4_when_the_change_takes_longer_and_logs_no_failure()
     {
-        var result = await Run(Session(Deactivating(NodeStatus.Disabling, [])), "run", "node.deactivate", "node/_Node_0", "--yes", "--wait", "1s");
+        var session = Session(Deactivating(NodeStatus.Disabling, []));
 
-        Assert.Equal((4, ""), (result.Code, result.Out));
-        Assert.Equal("sfx: Deactivate _Node_0 (pause): not done within 1s; it may still be going on.\n", result.Error);
+        var result = await Run(session, "run", "node.deactivate", "node/_Node_0", "--yes", "--wait", "1s", "-o", "json");
+
+        Assert.Equal(4, result.Code);
+        Assert.Equal("timed-out", (string?)JsonNode.Parse(result.Out)!["state"]);
+        Assert.Equal("{\"error\":\"Deactivate _Node_0 (pause): not done within 1s; it may still be going on.\"}\n", result.Error);
+        Assert.Equal(["ok"], session.ReadLog(10).Select(e => e.Outcome));
+        Assert.Equal(OperationPhase.Running, session.GetOperations().Single().Phase);
     }
 
     [Fact]

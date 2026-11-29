@@ -57,9 +57,10 @@ internal sealed class RunCommand(UiSession s, ActionDef definition, CliOptions o
             return;
         }
         var confirmed = await ConfirmAsync(console, options, s.Context.Name, description, action.Warning, action.ConfirmText, ct);
-        s.FollowTimeout = options.Wait ?? s.FollowTimeout;
+        // The follow ends with sfx, logging nothing more; only --wait bounds how long sfx stays to see the change end.
+        s.FollowTimeout = Timeout.InfiniteTimeSpan;
         var started = await runner.RunAsync(action.Id, target, inputs, _ => { }, typed => typed == confirmed, ct);
-        Report(console, json, options.Wait is null ? started : await WaitAsync(started, ct), options.Wait);
+        Report(console, json, options.Wait is { } wait ? await WaitAsync(started, wait, ct) : started, options.Wait);
     }
 
     /// <summary>The action as offered on <paramref name="entity"/>; refused, saying why, when it isn't.</summary>
@@ -123,12 +124,16 @@ internal sealed class RunCommand(UiSession s, ActionDef definition, CliOptions o
         return answer?.Trim().ToLowerInvariant() is "y" or "yes" ? null : throw NotConfirmed();
     }
 
-    /// <summary>Follows the change until it ends or --wait runs out; Ctrl+C stops the waiting, not the change.</summary>
-    private async Task<Operation> WaitAsync(Operation started, CancellationToken ct)
+    /// <summary>
+    /// Follows the change until it ends, or (timed out, though the session isn't told) <paramref name="wait"/> runs out;
+    /// Ctrl+C stops the waiting, not the change.
+    /// </summary>
+    private async Task<Operation> WaitAsync(Operation started, TimeSpan wait, CancellationToken ct)
     {
         try
         {
-            return await Output.ShowingAsync(console, s.WhenFinishedAsync(started, ct), () => Status(s, started));
+            var now = await Output.ShowingAsync(console, s.WhenFinishedAsync(started, wait, ct), () => Status(s, started));
+            return now.Phase == OperationPhase.Running ? now with { Phase = OperationPhase.TimedOut } : now;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

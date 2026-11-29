@@ -45,13 +45,13 @@ public sealed class ActionRunnerTests
         var session = Fast(cluster);
 
         var started = await new ActionRunner(session).RunAsync("node.deactivate", UpNode, Restart, _ => { }, _ => true, default);
-        var finished = await session.WhenFinishedAsync(started, default);
+        var finished = await session.WhenFinishedAsync(started, Timeout.InfiniteTimeSpan, default);
 
         Assert.Equal(OperationPhase.Running, started.Phase);
         Assert.Equal((OperationPhase.Done, "Node is Disabled."), (finished.Phase, finished.Detail));
         Assert.NotNull(finished.Finished);
         Assert.Equal(["ok", "done"], session.ReadLog(10).Select(e => e.Outcome));
-        Assert.Equal(finished, await session.WhenFinishedAsync(started, default));
+        Assert.Equal(finished, await session.WhenFinishedAsync(started, Timeout.InfiniteTimeSpan, default));
     }
 
     [Fact]
@@ -62,7 +62,7 @@ public sealed class ActionRunnerTests
         session.FollowTimeout = TimeSpan.FromMilliseconds(100);
 
         var started = await new ActionRunner(session).RunAsync("node.deactivate", UpNode, Restart, _ => { }, _ => true, default);
-        var finished = await session.WhenFinishedAsync(started, default);
+        var finished = await session.WhenFinishedAsync(started, Timeout.InfiniteTimeSpan, default);
 
         Assert.Equal(OperationPhase.TimedOut, finished.Phase);
         Assert.Equal("Didn't finish within 1 second; check the cluster.", finished.Detail);

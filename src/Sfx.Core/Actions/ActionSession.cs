@@ -162,12 +162,21 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
         return operation;
     }
 
-    /// <summary>The operation once it's done, failed or timed out; as it is now when nothing follows it.</summary>
-    public async Task<Operation> WhenFinishedAsync(Operation operation, CancellationToken cancellationToken)
+    /// <summary>
+    /// The operation once it's done, failed or timed out; as it is then (still running) once <paramref name="within"/> has
+    /// passed, which leaves the follow going; as it is now when nothing follows it.
+    /// </summary>
+    public async Task<Operation> WhenFinishedAsync(Operation operation, TimeSpan within, CancellationToken cancellationToken)
     {
         if (_following.TryGetValue(operation.Id, out var follow))
         {
-            return await follow.WaitAsync(cancellationToken);
+            try
+            {
+                return await follow.WaitAsync(within, cancellationToken);
+            }
+            catch (TimeoutException)
+            {
+            }
         }
         lock (_operationsLock)
         {
