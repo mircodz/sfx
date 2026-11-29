@@ -50,6 +50,10 @@ internal sealed class RunCommand(UiSession s, ActionDef definition, CliOptions o
         var inputs = RunInputs.For(action, given);
         var runner = new ActionRunner(s, host: "sfx run");
         var description = await runner.DescribeAsync(action.Id, target, inputs, _ => { }, _ => true, ct);
+        foreach (var note in await definition.NotesAsync(s, target, inputs, ct))
+        {
+            console.Error.WriteLine(note);
+        }
         if (options.DryRun)
         {
             var entity = Catalogue.EntityOf(definition.Kind, target);

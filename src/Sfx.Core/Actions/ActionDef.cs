@@ -74,6 +74,7 @@ public delegate Task<(OperationPhase Phase, string Detail)> Probe(CancellationTo
 /// done once requested.
 /// </param>
 /// <param name="FollowFor">How long the UIs follow it before it counts as timed out; <see cref="ActionSession.DefaultFollow"/> if not said.</param>
+/// <param name="Notes">What else the confirmation says, asking the cluster: the parameters an upgrade drops.</param>
 public sealed record ActionDef(
     string Id,
     string Kind,
@@ -91,11 +92,15 @@ public sealed record ActionDef(
     Func<ActionSession, Args, Args, CancellationToken, Task<string>>? Prepare = null,
     Func<ActionSession, Args, Args, CancellationToken, Task<Probe?>>? Start = null,
     Func<ActionSession, Args, Args, DateTime, Probe?>? Follow = null,
-    TimeSpan? FollowFor = null)
+    TimeSpan? FollowFor = null,
+    Func<ActionSession, Args, Args, CancellationToken, Task<IReadOnlyList<string>>>? Notes = null)
 {
     /// <summary>The change as confirmed and logged, asking the cluster where the action must.</summary>
     public async Task<string> DescribeAsync(ActionSession session, Args target, Args inputs, CancellationToken cancellationToken) =>
         Prepare is { } prepare ? await prepare(session, target, inputs, cancellationToken) : Describe(target, inputs);
+
+    public async Task<IReadOnlyList<string>> NotesAsync(ActionSession session, Args target, Args inputs, CancellationToken cancellationToken) =>
+        Notes is { } notes ? await notes(session, target, inputs, cancellationToken) : [];
 
     public ActionDto ToDto(IReadOnlyDictionary<string, string> target, string signature)
     {

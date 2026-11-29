@@ -114,13 +114,15 @@ public sealed class CliRunTests : IDisposable
     private static FakeCluster Upgradable()
     {
         var defaults = new Dictionary<string, string> { ["Greeting"] = "hi", ["Size"] = "3", ["Color"] = "blue" };
+        var colorless = new Dictionary<string, string> { ["Greeting"] = "hi", ["Size"] = "3" };
         var current = new Dictionary<string, string> { ["Greeting"] = "hey", ["Size"] = "5", ["Color"] = "red" };
         return Cluster()
             .On("GetApplicationInfoAsync", new ApplicationInfo("orders", new ApplicationName("fabric:/orders"), "OrdersType", "1.0.0", parameters: current))
             .Paged(
                 "GetApplicationTypeInfoListByNameAsync",
                 new ApplicationTypeInfo("OrdersType", "1.0.0", defaults, ApplicationTypeStatus.Available),
-                new ApplicationTypeInfo("OrdersType", "2.0.0", defaults, ApplicationTypeStatus.Available))
+                new ApplicationTypeInfo("OrdersType", "2.0.0", defaults, ApplicationTypeStatus.Available),
+                new ApplicationTypeInfo("OrdersType", "3.0.0", colorless, ApplicationTypeStatus.Available))
             .On("GetApplicationManifestAsync", new ApplicationTypeManifest(Manifest))
             .On("GetClusterManifestAsync", new ClusterManifest("<ClusterManifest xmlns=\"http://schemas.microsoft.com/2011/01/fabric\" />"))
             .On("GetApplicationUpgradeAsync", new ApplicationUpgradeProgressInfo(upgradeState: UpgradeState.RollingForwardCompleted))
@@ -149,6 +151,20 @@ public sealed class CliRunTests : IDisposable
         var upgrade = (ApplicationUpgradeDescription)cluster.CallsTo("StartApplicationUpgradeAsync").Single()[1]!;
         Assert.Equal(new Dictionary<string, string> { ["Greeting"] = "hello", ["Size"] = "5" }, upgrade.Parameters);
         Assert.Equal("2.0.0", upgrade.TargetApplicationTypeVersion);
+    }
+
+    [Fact]
+    public async Task Run_says_which_parameters_an_upgrade_drops_dry_or_not()
+    {
+        var cluster = Upgradable();
+
+        var dry = await Run(Session(cluster), "run", "application.upgrade", "fabric:/orders", "--arg", "version=3.0.0", "--dry-run");
+        var run = await Run(Session(cluster), "run", "application.upgrade", "fabric:/orders", "--arg", "version=3.0.0", "--yes");
+
+        Assert.Equal((0, "Drops Color (not in 3.0.0)\n"), (dry.Code, dry.Error));
+        Assert.Equal((0, "Drops Color (not in 3.0.0)\n"), (run.Code, run.Error));
+        var upgrade = (ApplicationUpgradeDescription)cluster.CallsTo("StartApplicationUpgradeAsync").Single()[1]!;
+        Assert.Equal(new Dictionary<string, string> { ["Greeting"] = "hey", ["Size"] = "5" }, upgrade.Parameters);
     }
 
     [Fact]

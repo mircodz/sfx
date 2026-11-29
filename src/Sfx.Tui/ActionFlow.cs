@@ -246,17 +246,18 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
     {
         try
         {
-            if (action.Prepare is { } prepare)
+            if (action.Prepare is null && action.Notes is null)
             {
-                Dialogs.Load(
-                    $"checking {Catalogue.EntityOf(action.Kind, target)}",
-                    ct => prepare(session, target, new Args(inputs), ct),
-                    Guard<string>(headline => Confirm(action, target, inputs, details, headline, back)),
-                    back);
+                Confirm(action, target, inputs, details, action.Describe(target, new Args(inputs)), back);
             }
             else
             {
-                Confirm(action, target, inputs, details, action.Describe(target, new Args(inputs)), back);
+                Dialogs.Load(
+                    $"checking {Catalogue.EntityOf(action.Kind, target)}",
+                    ct => ReviewAsync(action, target, new Args(inputs), ct),
+                    Guard<(string Headline, IReadOnlyList<string> Notes)>(review =>
+                        Confirm(action, target, inputs, [.. details, .. review.Notes.Select(Warning)], review.Headline, back)),
+                    back);
             }
         }
         catch (SfxException ex)
@@ -265,6 +266,11 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
             back?.Invoke();
         }
     }
+
+    private async Task<(string Headline, IReadOnlyList<string> Notes)> ReviewAsync(ActionDef action, Args target, Args inputs, CancellationToken ct) =>
+        (await action.DescribeAsync(session, target, inputs, ct), await action.NotesAsync(session, target, inputs, ct));
+
+    private static StyledText Warning(string note) => Styles.Colored(note, Theme.Current.Warning);
 
     private void Confirm(ActionDef action, Args target, Dictionary<string, string> inputs, IReadOnlyList<StyledText> details, string headline, Action? back)
     {

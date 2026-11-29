@@ -410,6 +410,30 @@ public sealed class ActionFlowTests
         await tui.Until(() => cluster.CallsTo("UpdateServiceAsync").Count == 1, "the update");
     }
 
+    private static readonly ApplicationRow Application = new("App", "fabric:/App", "AppType", "1.0.0", "Ready", HealthState.Ok);
+
+    [Fact]
+    public async Task Parameters_the_new_version_does_not_define_are_said_to_be_dropped()
+    {
+        var v1 = new ApplicationTypeInfo("AppType", "1.0.0", new Dictionary<string, string> { ["A"] = "1", ["B"] = "2" }, ApplicationTypeStatus.Available);
+        var v2 = new ApplicationTypeInfo("AppType", "2.0.0", new Dictionary<string, string> { ["B"] = "2" }, ApplicationTypeStatus.Available);
+        var current = new Dictionary<string, string> { ["A"] = "x" };
+        var cluster = Cluster()
+            .Paged("GetApplicationTypeInfoListAsync", v1, v2)
+            .Paged("GetApplicationTypeInfoListByNameAsync", v1, v2)
+            .On("GetApplicationInfoAsync", new ApplicationInfo("App", new ApplicationName("fabric:/App"), "AppType", "1.0.0", parameters: current));
+        using var tui = new TuiHarness(cluster);
+
+        await Run(tui, v => v.ApplicationActions(), "application.upgrade", Application);
+        var form = await tui.Dialog<FormDialog>();
+        await tui.Ui(() => form.Form.Fields.Single(f => f.Key == "version").Value = "2.0.0");
+        tui.Type("\x13");
+
+        var review = await tui.Dialog<ConfirmDialog>();
+        Assert.Equal("test: Upgrade fabric:/App to 2.0.0 (monitored, roll back on failure)", review.Headline);
+        Assert.Equal("Drops A (not in 2.0.0)", review.Details[^1].PlainText);
+    }
+
     [Fact]
     public async Task A_read_only_context_refuses_before_asking_anything()
     {

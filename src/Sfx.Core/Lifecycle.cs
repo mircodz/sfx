@@ -203,7 +203,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
 
         // A parameter the target dropped would make the cluster refuse, so it goes.
         var parameters = current.Where(kv => targetDefaults.ContainsKey(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
-        var dropped = current.Keys.Where(k => !targetDefaults.ContainsKey(k)).ToList();
+        var dropped = Dropped(current, targetDefaults);
         foreach (var (name, value) in set)
         {
             parameters[Known(name)] = value;
@@ -330,7 +330,19 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         }
     }
 
-    private async Task<IReadOnlyDictionary<string, string>> DefaultsAsync(string typeName, string typeVersion, CancellationToken cancellationToken)
+    /// <summary>Today's parameters a version doesn't declare, which an upgrade to it drops.</summary>
+    public static IReadOnlyList<string> Dropped(IReadOnlyDictionary<string, string> current, IReadOnlyDictionary<string, string> targetDefaults) =>
+        current.Keys.Where(k => !targetDefaults.ContainsKey(k)).Order(StringComparer.Ordinal).ToList();
+
+    /// <summary>The parameters of an application an upgrade to <paramref name="version"/> drops.</summary>
+    public async Task<IReadOnlyList<string>> DroppedAsync(string applicationId, string version, CancellationToken cancellationToken)
+    {
+        var application = await _inspector.GetApplicationAsync(applicationId, cancellationToken);
+        return Dropped(application.Parameters ?? new Dictionary<string, string>(), await DefaultsAsync(application.TypeName, version, cancellationToken));
+    }
+
+    /// <summary>The parameters a provisioned version declares, with their defaults.</summary>
+    public async Task<IReadOnlyDictionary<string, string>> DefaultsAsync(string typeName, string typeVersion, CancellationToken cancellationToken)
     {
         var versions = await _inspector.GetApplicationTypeVersionsAsync(typeName, cancellationToken);
         var type = versions.FirstOrDefault(v => v.Version == typeVersion)
