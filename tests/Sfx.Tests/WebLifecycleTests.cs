@@ -216,7 +216,7 @@ public sealed class WebLifecycleTests : IDisposable
 
         Assert.Equal("Change Quorum loss wait to 300s and Default move cost to High on fabric:/shop/Counter", result.Message);
         Assert.Single(cluster.CallsTo("UpdateServiceAsync"));
-        Assert.Equal("done", session.GetOperations().Single().State);
+        Assert.Equal(OperationPhase.Done, session.GetOperations().Single().Phase);
     }
 
     [Fact]
@@ -642,14 +642,14 @@ public sealed class WebLifecycleTests : IDisposable
     public void Operations_show_progress_while_it_can_be_counted()
     {
         var session = Session();
-        var id = session.Begin(ApiImageStore.UploadActionId, "Upload MyAppType 1.2.0", "Starting the upload.");
+        var operation = session.Begin(ApiImageStore.UploadActionId, "store:/MyAppType_1.2.0", "Upload MyAppType 1.2.0", "Starting the upload.");
 
-        session.Progress(id, "Uploading 1 of 2 files, 1 of 2 KB", 0.5);
-        Assert.Equal(("running", 0.5), (session.GetOperations().Single().State, session.GetOperations().Single().Progress));
+        session.Progress(operation, "Uploading 1 of 2 files, 1 of 2 KB", 0.5);
+        Assert.Equal((OperationPhase.Running, 0.5), (session.GetOperations().Single().Phase, session.GetOperations().Single().Progress));
 
-        session.Finish(id, "Upload MyAppType 1.2.0", OperationPhase.Done, "Uploaded to MyAppType_1.2.0.");
+        session.Finish(operation, OperationPhase.Done, "Uploaded to MyAppType_1.2.0.");
         var done = session.GetOperations().Single();
-        Assert.Equal(("done", null, "Uploaded to MyAppType_1.2.0."), (done.State, done.Progress, done.Detail));
+        Assert.Equal((OperationPhase.Done, null, "Uploaded to MyAppType_1.2.0."), (done.Phase, done.Progress, done.Detail));
         Assert.NotNull(done.Finished);
         Assert.Contains(session.ReadLog(10), e => e.Action == "Upload MyAppType 1.2.0" && e.Outcome == "done");
     }

@@ -1,7 +1,6 @@
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
 using Sfx.Core.Actions;
-using Sfx.Web;
 using static Sfx.Core.Actions.OperationPhase;
 
 namespace Sfx.Tests;
@@ -145,9 +144,9 @@ public class OperationTrackingTests
     {
         var session = new FakeCluster().Session();
 
-        var operation = session.Track("partition.reset-load", "Reset the load of partition 1", null);
+        var operation = session.Track("partition.reset-load", "partition/1", "Reset the load of partition 1", null);
 
-        Assert.Equal("done", operation.State);
+        Assert.Equal(Done, operation.Phase);
         Assert.Equal("Requested.", operation.Detail);
         Assert.Equal(operation.Started, operation.Finished);
         Assert.Equal([operation], session.GetOperations());
@@ -160,13 +159,13 @@ public class OperationTrackingTests
 
         for (var i = 0; i < 55; i++)
         {
-            session.Track("partition.reset-load", $"Reset {i}", null);
+            session.Track("partition.reset-load", "partition/1", $"Reset {i}", null);
         }
 
         var operations = session.GetOperations();
         Assert.Equal(50, operations.Count);
-        Assert.Equal("Reset 54", operations[0].Title);
-        Assert.Equal("Reset 5", operations[^1].Title);
+        Assert.Equal("Reset 54", operations[0].Description);
+        Assert.Equal("Reset 5", operations[^1].Description);
     }
 
     [Fact]

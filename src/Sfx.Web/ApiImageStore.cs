@@ -191,13 +191,14 @@ internal static class ApiImageStore
             }
 
             var title = $"Upload {package.TypeName} {package.TypeVersion} to {storePath}" + (provision ? " and provision it" : "");
-            var id = s.Begin(UploadActionId, title, "Starting the upload.");
-            var logError = s.TryLog(title, "ok");
+            var operation = s.Begin(UploadActionId, $"store:/{storePath}", title, "Starting the upload.");
             var (uploading, folder) = (package, temp);
             package = null;
             temp = "";
-            _ = Task.Run(() => RunUploadAsync(s, id, title, uploading, folder, storePath, provision));
-            return new UploadResultDto(id, logError is null ? title : $"{title}. Started, but the action log couldn't be written ({logError})");
+            _ = Task.Run(() => RunUploadAsync(s, operation, uploading, folder, storePath, provision));
+            return new UploadResultDto(
+                operation.Id,
+                operation.LogError is { } why ? $"{title}. Started, but the action log couldn't be written ({why})" : title);
         }
         finally
         {
@@ -316,7 +317,7 @@ internal static class ApiImageStore
         return path;
     }
 
-    private static async Task RunUploadAsync(UiSession s, string id, string title, LocalPackage package, string temp, string storePath, bool provision)
+    private static async Task RunUploadAsync(UiSession s, Operation operation, LocalPackage package, string temp, string storePath, bool provision)
     {
         var (name, version) = (package.TypeName, package.TypeVersion);
         using var timeout = new CancellationTokenSource(UploadTimeout);
@@ -325,12 +326,12 @@ internal static class ApiImageStore
             await s.ImageStore.UploadFolderAsync(
                 package.Folder,
                 storePath,
-                new Reporter(p => s.Progress(id, "Uploading " + PackageUpload.Progress(p), p.Fraction)),
+                new Reporter(p => s.Progress(operation, "Uploading " + PackageUpload.Progress(p), p.Fraction)),
                 timeout.Token);
         }
         catch (Exception ex)
         {
-            s.Finish(id, title, OperationPhase.Failed, Failure("The upload failed", ex));
+            s.Finish(operation, OperationPhase.Failed, Failure("The upload failed", ex));
             return;
         }
         finally
@@ -341,21 +342,21 @@ internal static class ApiImageStore
 
         if (!provision)
         {
-            s.Finish(id, title, OperationPhase.Done, $"Uploaded to {storePath}.");
+            s.Finish(operation, OperationPhase.Done, $"Uploaded to {storePath}.");
             return;
         }
-        s.Progress(id, $"Provisioning {name} {version}.", null);
+        s.Progress(operation, $"Provisioning {name} {version}.", null);
         try
         {
             await s.Lifecycle.ProvisionAsync(storePath, timeout.Token);
         }
         catch (Exception ex)
         {
-            s.Finish(id, title, OperationPhase.Failed, Failure($"Uploaded to {storePath}, but provisioning failed", ex));
+            s.Finish(operation, OperationPhase.Failed, Failure($"Uploaded to {storePath}, but provisioning failed", ex));
             return;
         }
         var started = DateTime.UtcNow;
-        await s.WatchAsync(id, title, async ct => Settle.TypeProvisioned(
+        await s.FollowAsync(operation, async ct => Settle.TypeProvisioned(
             (await s.Queries.GetApplicationTypesAsync(ct)).FirstOrDefault(t => t.Name == name && t.Version == version),
             name,
             version,

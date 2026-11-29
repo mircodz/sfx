@@ -1,3 +1,5 @@
+using Sfx.Core.Actions;
+
 namespace Sfx.Web;
 
 /// <summary>An action the browser ran, followed until the cluster has made the change.</summary>
@@ -14,13 +16,18 @@ public sealed record OperationDto(
     string State,
     string? Detail,
     DateTime? Finished,
-    double? Progress = null);
+    double? Progress = null)
+{
+    internal static OperationDto From(Operation o) => new(o.Id, o.Action, o.Description, o.Started, Wire(o.Phase), o.Detail, o.Finished, o.Progress);
+
+    private static string Wire(OperationPhase phase) => phase == OperationPhase.TimedOut ? "failed" : phase.ToString().ToLowerInvariant();
+}
 
 internal static class ApiOperations
 {
     public static void Map(IEndpointRouteBuilder api)
     {
         // The current session's last 50 operations, newest first; a context switch starts a fresh list.
-        api.MapGet("/operations", (UiSession s) => s.GetOperations());
+        api.MapGet("/operations", (UiSession s) => s.GetOperations().Select(OperationDto.From).ToList());
     }
 }

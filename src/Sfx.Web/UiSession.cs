@@ -88,6 +88,12 @@ public sealed partial class UiSession(ClusterSession session, ActionLog log, str
 
     private readonly byte[] _signingKey = RandomNumberGenerator.GetBytes(32);
 
+    protected override void Changed()
+    {
+        ForgetUpgrades();
+        ForgetStore();
+    }
+
     /// <summary>A MAC over an action and its target, keyed per run, so the browser can hand both back but not change them.</summary>
     public string Sign(string actionId, IReadOnlyDictionary<string, string> target)
     {

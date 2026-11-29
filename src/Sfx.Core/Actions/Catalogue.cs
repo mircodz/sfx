@@ -432,6 +432,24 @@ public static class Catalogue
 
     public static ActionDef? Find(string id) => ById.GetValueOrDefault(id);
 
+    /// <summary>What an action runs on, named as the CLI names it; a missing key is left empty rather than refused.</summary>
+    public static string EntityOf(string kind, Args target)
+    {
+        string Key(string name) => target.Optional(name) ?? "";
+        return kind switch
+        {
+            "node" => $"node/{Key("node")}",
+            "replica" => $"replica/{Key("partitionId")}/{Key("replicaId")}",
+            "partition" => $"partition/{Key("partitionId")}",
+            "codepackage" => $"codepackage/{Key("node")}/{Key("application")}/{Key("servicePackage")}/{Key("codePackage")}",
+            "type" => $"type/{Key("typeName")}@{Key("version")}",
+            "store" => $"store:/{ImageStore.Normalize(Key("path"))}",
+            "upgrade" => $"upgrade/{(Key("kind") == "cluster" ? "cluster" : Key("name"))}",
+            "application" or "service" => Key("name"),
+            _ => kind,
+        };
+    }
+
     /// <summary>The actions that apply to one entity in this session, power actions included.</summary>
     public static IEnumerable<ActionDef> Offered(ActionSession session, string kind, Args target)
     {

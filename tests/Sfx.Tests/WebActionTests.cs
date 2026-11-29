@@ -115,7 +115,8 @@ public class WebActionTests
         Assert.False(cancelled);
         Assert.Equal("Recover the partitions of fabric:/shop/Counter", result.Message);
         Assert.Equal("ok", session.ReadLog(1).Single().Outcome);
-        Assert.Equal("Recover the partitions of fabric:/shop/Counter", session.GetOperations().Single().Title);
+        var operation = session.GetOperations().Single();
+        Assert.Equal(("fabric:/shop/Counter", "Recover the partitions of fabric:/shop/Counter"), (operation.Entity, operation.Description));
     }
 
     [Fact]
