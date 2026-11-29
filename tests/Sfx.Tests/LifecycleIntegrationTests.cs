@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
+using Sfx.Core.Actions;
 using Sfx.Core.Auth;
 
 namespace Sfx.Tests;
@@ -20,6 +21,20 @@ public class LifecycleIntegrationTests
     {
         var connection = new ClusterConnection(ClusterEndpoint.Parse(ClusterFactAttribute.Endpoint!, secure: false), [NoAuth.Instance]);
         return new ClusterQueries(await ClusterClientFactory.CreateAsync(connection));
+    }
+
+    /// <summary>Uploads a package folder or .sfpkg and provisions it, as the terminal and the browser do; returns where it went.</summary>
+    private static async Task<string> UploadAndProvisionAsync(ClusterQueries queries, string path)
+    {
+        using var package = LocalPackage.Open(path);
+        var context = new ClusterContext("test", ClusterFactAttribute.Endpoint!, [], new AuthOptions());
+        var log = new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-test-{Guid.NewGuid():N}.log"));
+        var session = new ActionSession(new ClusterSession(context, new Uri("http://localhost:19080"), queries), log);
+        await PackageUploads.RefuseProvisionedAsync(session, package.TypeName, package.TypeVersion, default);
+        var operation = PackageUploads.Begin(session, package.StorePath, $"Upload {package.TypeName} {package.TypeVersion}");
+        await PackageUploads.RunAsync(session, operation, package.Folder, package.StorePath, (package.TypeName, package.TypeVersion));
+        Assert.Equal(OperationPhase.Done, Assert.Single(session.GetOperations()).Phase);
+        return package.StorePath;
     }
 
     [ClusterFact]
@@ -86,15 +101,12 @@ public class LifecycleIntegrationTests
         await CleanUpAsync(queries, lifecycle, ops, store);
         try
         {
-            var progress = new List<UploadProgress>();
-            var first = await lifecycle.UploadAndProvisionAsync(WritePackage(root.FullName, "1.0.0"), null, new SyncProgress(progress), ct);
-            Assert.Equal($"{TypeName}_1.0.0", first.StorePath);
-            Assert.Equal(1, progress[^1].Fraction);
+            Assert.Equal($"{TypeName}_1.0.0", await UploadAndProvisionAsync(queries, WritePackage(root.FullName, "1.0.0")));
 
             // The second version comes as an .sfpkg.
             var folder = WritePackage(root.FullName, "2.0.0");
             ZipFile.CreateFromDirectory(folder, folder + ".sfpkg");
-            await lifecycle.UploadAndProvisionAsync(folder + ".sfpkg", null, null, ct);
+            await UploadAndProvisionAsync(queries, folder + ".sfpkg");
             await WaitAsync(async () => (await queries.GetApplicationTypesAsync(ct)).Count(t => t.Name == TypeName && t.Status == "Available") == 2);
             Assert.Contains(await store.GetPackagesAsync(ct), p => p.Provisioned is { Name: TypeName, Version: "1.0.0" });
 

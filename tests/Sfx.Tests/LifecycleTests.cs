@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Compression;
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
+using Sfx.Core.Actions;
 
 namespace Sfx.Tests;
 
@@ -390,17 +391,9 @@ public class ApplicationLifecycleTests
     [Fact]
     public async Task Uploading_refuses_a_version_already_provisioned()
     {
-        var folder = LocalPackageTests.PackageFolder("ShopType", "1.0.0");
-        try
-        {
-            var ex = await Assert.ThrowsAsync<SfxException>(() =>
-                new ApplicationLifecycle(Shop().Client).UploadAndProvisionAsync(folder, null, null, default));
-            Assert.Equal("ShopType 1.0.0 is already provisioned. Unprovision it first, or give the package a new version.", ex.Message);
-        }
-        finally
-        {
-            Directory.Delete(folder, recursive: true);
-        }
+        var ex = await Assert.ThrowsAsync<SfxException>(() => PackageUploads.RefuseProvisionedAsync(Shop().Session(), "ShopType", "1.0.0", default));
+
+        Assert.Equal("ShopType 1.0.0 is already provisioned. Unprovision it first, or give the package a new version.", ex.Message);
     }
 
     [Fact]
@@ -410,13 +403,14 @@ public class ApplicationLifecycleTests
         var cluster = Shop()
             .On("GetImageStoreConnectionStringAsync", "fabric:ImageStore")
             .OnCall("UploadFileAsync")
-            .OnCall("ProvisionApplicationTypeAsync");
-        var progress = new List<UploadProgress>();
+            .OnCall("ProvisionApplicationTypeAsync")
+            .Paged("GetApplicationTypeInfoListAsync", new ApplicationTypeInfo("ShopType", "3.0.0", status: ApplicationTypeStatus.Available));
+        var session = cluster.Session();
         try
         {
-            var package = await new ApplicationLifecycle(cluster.Client).UploadAndProvisionAsync(folder, null, new SyncProgress(progress), default);
+            var operation = PackageUploads.Begin(session, "ShopType_3.0.0", "Upload ShopType 3.0.0");
+            await PackageUploads.RunAsync(session, operation, folder, "ShopType_3.0.0", ("ShopType", "3.0.0"));
 
-            Assert.Equal(new ApplicationPackage("ShopType", "3.0.0", "ShopType_3.0.0"), package);
             var paths = cluster.CallsTo("UploadFileAsync").Select(a => (string)a[1]!).Order(StringComparer.Ordinal).ToList();
             Assert.Equal(
                 ["ShopType_3.0.0/ApplicationManifest.xml", "ShopType_3.0.0/Svc/ServiceManifest.xml", "ShopType_3.0.0/Svc/_.dir", "ShopType_3.0.0/_.dir"],
@@ -424,13 +418,26 @@ public class ApplicationLifecycleTests
             var provision = Assert.IsType<ProvisionApplicationTypeDescription>(Assert.Single(cluster.CallsTo("ProvisionApplicationTypeAsync"))[0]);
             Assert.Equal("ShopType_3.0.0", provision.ApplicationTypeBuildPath);
             Assert.True(provision.Async);
-            Assert.Equal((2, 2), (progress[^1].FilesDone, progress[^1].FilesTotal));
-            Assert.Equal(1, progress[^1].Fraction);
+            var done = Assert.Single(session.GetOperations());
+            Assert.Equal((OperationPhase.Done, "ShopType 3.0.0 is available."), (done.Phase, done.Detail));
         }
         finally
         {
             Directory.Delete(folder, recursive: true);
         }
+    }
+
+    [Fact]
+    public void Upload_progress_never_goes_backwards_though_files_finish_out_of_order()
+    {
+        List<UploadProgress> reported = [];
+        var reporter = new PackageUploads.Reporter(reported.Add);
+
+        reporter.Report(new UploadProgress(2, 3, 200, 300));
+        reporter.Report(new UploadProgress(1, 3, 100, 300));
+        reporter.Report(new UploadProgress(3, 3, 300, 300));
+
+        Assert.Equal([new UploadProgress(2, 3, 200, 300), new UploadProgress(3, 3, 300, 300)], reported);
     }
 }
 

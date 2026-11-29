@@ -14,9 +14,6 @@ public sealed record NewService(string Name, string TypeName, bool Stateful, int
     public int MinReplicas => Math.Max(1, Count - 1);
 }
 
-/// <summary>An application package uploaded and provisioned: the type and version it registered, and where it is in the image store.</summary>
-public sealed record ApplicationPackage(string TypeName, string TypeVersion, string StorePath);
-
 /// <summary>
 /// An application upgrade or parameter change: to <paramref name="TargetVersion"/> (its current version to change only
 /// parameters), with today's parameters kept where the target still defines them.
@@ -58,33 +55,6 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
             : client.ApplicationTypes.ProvisionApplicationTypeAsync(
                 new ProvisionApplicationTypeDescription(path, async: true),
                 cancellationToken: cancellationToken);
-    }
-
-    /// <summary>
-    /// Uploads a package from this machine, a folder or an .sfpkg/.zip file with ApplicationManifest.xml at its root, to
-    /// the image store, and provisions it. Refuses a type version that's already provisioned.
-    /// </summary>
-    /// <param name="storePath">Where to put it in the image store; "{type}_{version}" when null.</param>
-    /// <param name="progress">Told how far the upload is, after each file and each chunk of a large one.</param>
-    public async Task<ApplicationPackage> UploadAndProvisionAsync(
-        string localPath,
-        string? storePath,
-        IProgress<UploadProgress>? progress,
-        CancellationToken cancellationToken)
-    {
-        using var package = LocalPackage.Open(localPath);
-        var existing = await _inspector.GetApplicationTypeVersionsAsync(package.TypeName, cancellationToken);
-        if (existing.FirstOrDefault(t => t.Version == package.TypeVersion) is { } type)
-        {
-            throw SfxException.Conflict(
-                $"{package.TypeName} {package.TypeVersion} is already {(type.Status == ApplicationTypeStatus.Provisioning ? "being provisioned" : "provisioned")}. " +
-                "Unprovision it first, or give the package a new version.");
-        }
-
-        var target = string.IsNullOrWhiteSpace(storePath) ? package.StorePath : ImageStore.Normalize(storePath);
-        await new ImageStore(client).UploadFolderAsync(package.Folder, target, progress, cancellationToken);
-        await ProvisionAsync(target, cancellationToken);
-        return new ApplicationPackage(package.TypeName, package.TypeVersion, target);
     }
 
     /// <summary>Removes a provisioned type version. Refuses while applications still use it, naming them.</summary>

@@ -16,7 +16,7 @@ public sealed partial class Views
 {
     private ClusterOverview? _overview;
 
-    public ClusterOverview Overview => _overview ??= new ClusterOverview(queries);
+    public ClusterOverview Overview => _overview ??= new ClusterOverview(session.Queries);
 
     private static readonly Dictionary<string, string> Plurals = new()
     {
@@ -85,18 +85,18 @@ public sealed partial class Views
         switch (entity.Kind)
         {
             case "node":
-                var node = (await queries.GetNodesAsync(cancellationToken)).FirstOrDefault(n => n.Name == entity.Id)
+                var node = (await session.Queries.GetNodesAsync(cancellationToken)).FirstOrDefault(n => n.Name == entity.Id)
                     ?? throw SfxException.NotFound($"{entity.Name} isn't in the cluster any more");
                 return [DescribeNode(node)];
             case "application":
-                var app = await queries.GetApplicationAsync(entity.Id, cancellationToken)
+                var app = await session.Queries.GetApplicationAsync(entity.Id, cancellationToken)
                     ?? throw SfxException.NotFound($"{entity.Name} isn't in the cluster any more");
                 return [Services(app)];
             default:
                 var appId = entity.ApplicationId ?? ClusterQueries.SystemApplicationId;
-                var owner = await queries.GetApplicationAsync(appId, cancellationToken)
+                var owner = await session.Queries.GetApplicationAsync(appId, cancellationToken)
                     ?? throw SfxException.NotFound($"{entity.Name}'s application isn't in the cluster any more");
-                var service = await queries.GetServiceAsync(appId, entity.Id, cancellationToken)
+                var service = await session.Queries.GetServiceAsync(appId, entity.Id, cancellationToken)
                     ?? throw SfxException.NotFound($"{entity.Name} isn't in the cluster any more");
                 var services = Services(owner);
                 services.Select(service.Id);
@@ -177,7 +177,7 @@ public sealed partial class Views
     private void OpenNode(string name) =>
         host.Open($"opening {name}", async ct =>
         {
-            var node = (await queries.GetNodesAsync(ct)).FirstOrDefault(n => n.Name == name)
+            var node = (await session.Queries.GetNodesAsync(ct)).FirstOrDefault(n => n.Name == name)
                 ?? throw SfxException.NotFound($"no node named {name}");
             return [DescribeNode(node)];
         });

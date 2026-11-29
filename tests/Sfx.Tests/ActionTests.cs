@@ -11,18 +11,6 @@ using static Sfx.Tui.Styles;
 
 namespace Sfx.Tests;
 
-internal sealed class FakeTerminal : ITerminal
-{
-    public ColorDepth ColorDepth => ColorDepth.TrueColor;
-    public Size Size { get; set; } = new(120, 40);
-    public event Action<Size>? Resized { add { } remove { } }
-    public void EnterRawMode() { }
-    public void LeaveRawMode() { }
-    public void Write(string ansi) { }
-    public int ReadInput(Span<byte> buffer, TimeSpan timeout) => 0;
-    public void Dispose() { }
-}
-
 public sealed class ShellKeymapTests : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("sfx-shell-").FullName;
@@ -114,7 +102,7 @@ public sealed class ShellKeymapTests : IDisposable
 /// <summary>A table page's own keys: they win over the shell's, and follow the row, the marks and the context's mode.</summary>
 public class PageKeymapTests
 {
-    private readonly FakeHost _host = new();
+    private FakeHost _host = new();
 
     private static NodeRow Node(string name, string status) => new(name, "host", "NodeType0", status, HealthState.Ok, "1", "fd:/1", false, "10.0", null);
 
@@ -122,9 +110,9 @@ public class PageKeymapTests
 
     private async Task<(ResourceView<NodeRow> Page, Keymap Keymap, List<string> Ran)> Page(params NodeRow[] rows)
     {
-        var views = new Views(new ClusterQueries(null!), _host);
+        var views = new Views(_host.Session, _host);
         var page = new ResourceView<NodeRow>("nodes", "nodes", _ => Task.FromResult<IReadOnlyList<NodeRow>>(rows), n => n.Name)
-            .Acting(views.NodeActions(), _host)
+            .Acting(views.NodeActions())
             .Describing(_ => new DescribeView("node", "x", []))
             .Column("NAME", Constraint.Fill(1), n => Plain(n.Name), n => n.Name)
             .Column("TYPE", Constraint.Fill(1), n => Plain(n.NodeType), n => n.NodeType);
@@ -144,29 +132,29 @@ public class PageKeymapTests
     {
         var (_, keymap, _) = await Page(Node("_Node_1", "Up"));
 
-        Assert.Equal("row.restart-node", keymap.Find(Char('r', KeyModifiers.Control))?.Id);
+        Assert.Equal("node.restart", keymap.Find(Char('r', KeyModifiers.Control))?.Id);
         Assert.Equal("row.describe", keymap.Find(Char('d'))?.Id);
         Assert.Equal("refresh", keymap.Find(Char('r'))?.Id);
         // Activating is for a disabled node.
-        Assert.DoesNotContain(keymap.Actions, a => a.Id == "row.activate-node" && a.IsAvailable);
+        Assert.DoesNotContain(keymap.Actions, a => a.Id == "node.activate" && a.IsAvailable);
     }
 
     [Fact]
     public async Task Read_only_contexts_offer_no_action_that_changes_the_cluster()
     {
-        _host.ReadOnly = true;
+        _host = new FakeHost(readOnly: true);
         var (page, keymap, _) = await Page(Node("_Node_1", "Up"));
 
         Assert.Null(keymap.Find(Char('r', KeyModifiers.Control)));
         Assert.Equal("row.describe", keymap.Find(Char('d'))?.Id);
-        Assert.DoesNotContain(page.Actions, a => a.Id.StartsWith("row.restart", StringComparison.Ordinal) && a.IsAvailable);
+        Assert.DoesNotContain(page.Actions, a => a.Id.EndsWith(".restart", StringComparison.Ordinal) && a.IsAvailable);
     }
 
     [Fact]
     public async Task Power_actions_wait_for_power()
     {
         var (page, _, _) = await Page(Node("_Node_1", "Down"));
-        bool Offered() => page.Actions.Any(a => a.Id == "row.remove-node-state" && a.IsAvailable);
+        bool Offered() => page.Actions.Any(a => a.Id == "node.remove-state" && a.IsAvailable);
 
         Assert.False(Offered());
         _host.Power = true;
@@ -187,9 +175,9 @@ public class PageKeymapTests
 
         keymap.Find(Char('r', KeyModifiers.Control))!.Run(null);
 
-        var (title, operations, note) = Assert.Single(_host.Batches);
-        Assert.Equal("Restart node: 1 marked row", title);
-        Assert.Equal("Restart _Node_1", Assert.Single(operations).Title);
+        var (action, targets, note) = Assert.Single(_host.Batches);
+        Assert.Equal("node.restart", action.Id);
+        Assert.Equal("_Node_1", Assert.Single(targets)["node"]);
         Assert.Contains("1 marked row is left out", note);
         // Confirmed: the marks are cleared.
         Assert.Equal(0, page.MarkCount);

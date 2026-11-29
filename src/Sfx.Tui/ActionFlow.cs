@@ -1,0 +1,492 @@
+using System.Globalization;
+using Cellar.Text;
+using Cellar.Theming;
+using Cellar.Widgets;
+using Sfx.Core;
+using Sfx.Core.Actions;
+
+namespace Sfx.Tui;
+
+/// <summary>
+/// Catalogue actions on one session: asks for their inputs, confirms, runs them through the <see cref="ActionRunner"/>
+/// and follows them in the activity strip. Whatever is started on a session runs on it, or not at all once the
+/// context has been switched.
+/// </summary>
+internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHost
+{
+    private const int Listed = 8;
+    private const string OneRowAtATime = "that action works on one row at a time; esc clears the marks";
+    private static readonly TimeSpan FollowEvery = TimeSpan.FromSeconds(1);
+    private static readonly Dictionary<string, string> Empty = [];
+
+    private Dialogs Dialogs => shell.Dialogs;
+
+    private string Context => session.Context.Name;
+
+    public bool Offers(ActionDef action, Args target) => (!action.Power || shell.Power) && Catalogue.Offered(session, action.Kind, target).Contains(action);
+
+    public void Act(ActionDef action, Args target)
+    {
+        if (!Ready())
+        {
+            return;
+        }
+        if (action.Form)
+        {
+            LoadForm(action, target);
+        }
+        else
+        {
+            Ask(action, target, Questions(action, target), [], inputs => Confirm(action, target, inputs, [], back: null));
+        }
+    }
+
+    public void ActOnAll(ActionDef action, IReadOnlyList<Args> targets, string? note, Action started)
+    {
+        if (!Ready())
+        {
+            return;
+        }
+        if (action.Form || Questions(action, targets[0]).Count > 0)
+        {
+            Dialogs.Warn(OneRowAtATime);
+            return;
+        }
+
+        var title = $"{action.Title} {Noun(action.Kind)}: {targets.Count} marked {(targets.Count == 1 ? "row" : "rows")}";
+        var flags = Flags(action, targets[0]);
+        var listed = targets.Take(Listed).Select(target => StyledText.Of("  " + action.Describe(target, new Args(Empty))).Fg(Theme.Current.Foreground));
+        var dialog = new ConfirmDialog($"{Context}: {title}")
+        {
+            Details = [.. listed, .. Footnotes(targets.Count, note)],
+            Warning = (action.Warning is { } warning ? warning + " " : "") + "They run one after another, and stop at the first that fails.",
+            Risk = RiskOf(action),
+            ConfirmText = targets.Count.ToString(CultureInfo.InvariantCulture),
+            Toggles = flags.Select(Toggle).ToList(),
+        };
+        Dialogs.Confirm(dialog, result =>
+        {
+            if (result.Confirmed && shell.StillOn(session))
+            {
+                started();
+                RunAll(action, targets, Chosen(flags, result, []), title);
+            }
+        });
+    }
+
+    public void Upload(string local, string folder)
+    {
+        if (!Ready())
+        {
+            return;
+        }
+        var full = PathCompletion.Expand(local);
+        if (Directory.Exists(full))
+        {
+            var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(full));
+            var to = Join(folder, ImageStore.SafeName(name));
+            ConfirmUpload($"Upload {name} to {to}", full, full, to, null, null);
+        }
+        else if (File.Exists(full) && PathCompletion.IsPackage(full))
+        {
+            OpenPackage(local, package =>
+            {
+                var to = Join(folder, package.StorePath);
+                ConfirmUpload($"Upload {package.TypeName} {package.TypeVersion} to {to}", full, package.Folder, to, null, package);
+            });
+        }
+        else
+        {
+            Dialogs.Warn($"{local} isn't a folder, an .sfpkg or a .zip");
+        }
+    }
+
+    /// <summary><c>:provision path</c>: uploads a package from this machine, provisions it, and follows it until its type is available.</summary>
+    public void Provision(string path)
+    {
+        if (Ready())
+        {
+            OpenPackage(path, package => ConfirmUpload(
+                $"Upload {package.TypeName} {package.TypeVersion} to {package.StorePath} and provision it",
+                PathCompletion.Expand(path),
+                package.Folder,
+                package.StorePath,
+                (package.TypeName, package.TypeVersion),
+                package));
+        }
+    }
+
+    public void Load<T>(string title, Func<CancellationToken, Task<T>> load, Action<T> then) => Dialogs.Load(title, load, Guard(then));
+
+    public void Pick(string title, Func<CancellationToken, Task<IReadOnlyList<Choice>>> load) =>
+        Dialogs.Load(title, load, Guard<IReadOnlyList<Choice>>(choices => Dialogs.Pick(title, choices.Select(c => c with { Pick = Guard(c.Pick) }).ToList())));
+
+    public void Open(string title, Func<CancellationToken, Task<IReadOnlyList<IResourceView>>> load, bool replace = false) =>
+        Dialogs.Load(title, load, Guard<IReadOnlyList<IResourceView>>(pages => shell.Show(pages, replace)));
+
+    public void Warn(string message) => Dialogs.Warn(message);
+
+    public void Command(string text) => shell.Command(text);
+
+    private bool Ready()
+    {
+        if (!shell.StillOn(session))
+        {
+            return false;
+        }
+        if (session.ReadOnly)
+        {
+            Dialogs.Warn($"{Context} is read-only");
+            return false;
+        }
+        return true;
+    }
+
+    private Action Guard(Action then) => () =>
+    {
+        if (shell.StillOn(session))
+        {
+            then();
+        }
+    };
+
+    private Action<T> Guard<T>(Action<T> then) => value =>
+    {
+        if (shell.StillOn(session))
+        {
+            then(value);
+        }
+    };
+
+    private static IReadOnlyList<ActionInputDto> Questions(ActionDef action, Args target) =>
+        (action.Inputs?.Invoke(target) ?? []).Where(input => input.Kind != "flag").ToList();
+
+    /// <summary>Asked as options of the confirmation, by their first letter: <c>f</c> force.</summary>
+    private static IReadOnlyList<ActionInputDto> Flags(ActionDef action, Args target) =>
+        action.Form ? [] : (action.Inputs?.Invoke(target) ?? []).Where(input => input.Kind == "flag").ToList();
+
+    private static ConfirmToggle Toggle(ActionInputDto flag) => new(flag.Name[0], flag.Label);
+
+    private static Dictionary<string, string> Chosen(IReadOnlyList<ActionInputDto> flags, ConfirmResult result, Dictionary<string, string> inputs)
+    {
+        foreach (var flag in flags)
+        {
+            inputs[flag.Name] = result.Toggles.Any(t => t.On && t.Key == flag.Name[0]) ? "true" : "false";
+        }
+        return inputs;
+    }
+
+    /// <summary>The inputs that aren't options, one after another: a choice or a node from a list, anything else in the footer.</summary>
+    private void Ask(
+        ActionDef action,
+        Args target,
+        IReadOnlyList<ActionInputDto> questions,
+        Dictionary<string, string> answers,
+        Action<Dictionary<string, string>> then)
+    {
+        if (answers.Count == questions.Count)
+        {
+            then(answers);
+            return;
+        }
+
+        var input = questions[answers.Count];
+        var question = $"{action.Title} {Catalogue.EntityOf(action.Kind, target)}: {input.Label.ToLowerInvariant()}";
+        var answer = Guard<string>(value =>
+        {
+            answers[input.Name] = value;
+            Ask(action, target, questions, answers, then);
+        });
+        switch (input.Kind)
+        {
+            case "choice":
+                Dialogs.Pick(question, input.Choices!.Select(c => new Choice(c.Label, c.Hint, () => answer(c.Value))).ToList());
+                break;
+            case "node":
+                Pick(question, ct => NodeChoicesAsync(target.Optional("node"), answer, ct));
+                break;
+            default:
+                Dialogs.Ask(question + "?", input.Default ?? "", input.Kind == "number" ? WholeNumber : null, answer);
+                break;
+        }
+    }
+
+    private static string? WholeNumber(string text) => int.TryParse(text, CultureInfo.InvariantCulture, out _) ? null : "a whole number";
+
+    /// <summary>The nodes that are up, other than <paramref name="exclude"/>, or letting the cluster choose (empty).</summary>
+    private async Task<IReadOnlyList<Choice>> NodeChoicesAsync(string? exclude, Action<string> pick, CancellationToken cancellationToken)
+    {
+        var nodes = await session.Queries.GetNodesAsync(cancellationToken);
+        return
+        [
+            new Choice("Let the cluster choose", "best fit", () => pick("")),
+            .. nodes
+                .Where(n => n.Name != exclude && n.Status == "Up")
+                .OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(n => new Choice(n.Name, $"UD {n.UpgradeDomain} · FD {n.FaultDomain}", () => pick(n.Name))),
+        ];
+    }
+
+    private void LoadForm(ActionDef action, Args target)
+    {
+        var title = $"{action.Title} {Catalogue.EntityOf(action.Kind, target)}";
+        Dialogs.Load(title, ct => ActionForms.LoadAsync(session, action, target, ct), Guard<ActionForm>(form => ShowForm(action, target, title, form)));
+    }
+
+    /// <summary>
+    /// The form, then its review: the confirmation lists what changed, and no goes back to the form. Inputs the action
+    /// refuses are explained and the form opens again, as it was.
+    /// </summary>
+    private void ShowForm(ActionDef action, Args target, string title, ActionForm form) =>
+        Dialogs.Form(title, form.Fields, form.AllowUnchanged, Guard(() =>
+        {
+            void Back() => ShowForm(action, target, title, form);
+            try
+            {
+                Confirm(action, target, form.Inputs(), ActionForms.Changes(form.Fields), Back);
+            }
+            catch (SfxException ex)
+            {
+                Dialogs.Error($"{title}: {ex.Message}");
+                Back();
+            }
+        }));
+
+    /// <summary>Asks before running: y/n, or typing <see cref="ActionDef.ConfirmText"/>; the headline starts with the context.</summary>
+    private void Confirm(ActionDef action, Args target, Dictionary<string, string> inputs, IReadOnlyList<StyledText> details, Action? back)
+    {
+        if (action.Prepare is { } prepare)
+        {
+            Dialogs.Load(
+                $"checking {Catalogue.EntityOf(action.Kind, target)}",
+                ct => prepare(session, target, new Args(inputs), ct),
+                Guard<string>(headline => Confirm(action, target, inputs, details, headline, back)),
+                back);
+        }
+        else
+        {
+            Confirm(action, target, inputs, details, action.Describe(target, new Args(inputs)), back);
+        }
+    }
+
+    private void Confirm(ActionDef action, Args target, Dictionary<string, string> inputs, IReadOnlyList<StyledText> details, string headline, Action? back)
+    {
+        var flags = Flags(action, target);
+        var dialog = new ConfirmDialog($"{Context}: {headline}")
+        {
+            Details = details,
+            Warning = action.Warning,
+            Risk = RiskOf(action),
+            ConfirmText = action.ConfirmText?.Invoke(target) ?? "",
+            Toggles = flags.Select(Toggle).ToList(),
+        };
+        Dialogs.Confirm(dialog, result =>
+        {
+            if (!result.Confirmed)
+            {
+                if (back is not null && shell.StillOn(session))
+                {
+                    back();
+                }
+            }
+            else if (shell.StillOn(session))
+            {
+                Chosen(flags, result, inputs);
+                Run(action, target, inputs, action.Prepare is null ? action.Describe(target, new Args(inputs)) : headline);
+            }
+        });
+    }
+
+    private void Run(ActionDef action, Args target, Dictionary<string, string> inputs, string title)
+    {
+        var task = shell.Activity.Start(Context, title);
+        var runner = Runner();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await FollowAsync(await runner(action, target, inputs), task);
+            }
+            catch (Exception ex)
+            {
+                Failed(task, title, ex);
+            }
+        });
+    }
+
+    /// <summary>One after another as one task in the strip, stopping at the first that fails.</summary>
+    private void RunAll(ActionDef action, IReadOnlyList<Args> targets, Dictionary<string, string> inputs, string title)
+    {
+        var task = shell.Activity.Start(Context, title);
+        var runner = Runner();
+        _ = Task.Run(async () =>
+        {
+            for (var i = 0; i < targets.Count; i++)
+            {
+                var each = action.Describe(targets[i], new Args(inputs));
+                task.Report((double)i / targets.Count, $"{i} of {targets.Count} done; {each}");
+                try
+                {
+                    await runner(action, targets[i], inputs);
+                }
+                catch (Exception ex)
+                {
+                    Failed(task, each, ex, $" ({i} of {targets.Count} done)");
+                    return;
+                }
+            }
+            task.Succeed($"{targets.Count} of {targets.Count} done");
+            Dialogs.Post(() => shell.Changed(session));
+        });
+    }
+
+    /// <summary>Runs an action with the power the screen has now as the gate, and its confirmation already answered.</summary>
+    private Func<ActionDef, Args, Dictionary<string, string>, Task<Operation>> Runner()
+    {
+        var power = shell.Power;
+        var runner = new ActionRunner(session);
+        return (action, target, inputs) => runner.RunAsync(
+            action.Id,
+            target,
+            new Args(inputs),
+            a =>
+            {
+                if (a.Power && !power)
+                {
+                    throw SfxException.Refused($"'{a.Title}' is a power action; :power unlocks it");
+                }
+            },
+            _ => true,
+            CancellationToken.None);
+    }
+
+    /// <summary>Mirrors the operation's progress into the strip until the session says it has ended.</summary>
+    private async Task FollowAsync(Operation operation, ActivityTask task)
+    {
+        Dialogs.Post(() => shell.Changed(session));
+        while (Latest(operation) is { Phase: OperationPhase.Running } running)
+        {
+            task.Report(running.Progress, running.Detail ?? "requested");
+            await Task.Delay(FollowEvery);
+        }
+
+        var last = Latest(operation);
+        switch (last?.Phase)
+        {
+            case OperationPhase.Done:
+                task.Succeed(last.Detail ?? "done");
+                break;
+            case OperationPhase.Failed:
+                task.Fail(last.Detail ?? "failed");
+                break;
+            default:
+                task.Cancel(last?.Detail ?? "no longer followed");
+                break;
+        }
+        Dialogs.Post(() => shell.Changed(session));
+    }
+
+    private Operation? Latest(Operation operation) => session.GetOperations().FirstOrDefault(o => o.Id == operation.Id);
+
+    private void Failed(ActivityTask task, string title, Exception ex, string progress = "")
+    {
+        var message = ex.GetBaseException().Message;
+        task.Fail($"{message}{progress}");
+        Dialogs.Post(() =>
+        {
+            Dialogs.Error($"{title}: {message}");
+            shell.Changed(session);
+        });
+    }
+
+    private void OpenPackage(string path, Action<LocalPackage> then) =>
+        Dialogs.Load($"reading {path}", _ => Task.Run(() => LocalPackage.Open(PathCompletion.Expand(path))), package =>
+        {
+            if (shell.StillOn(session))
+            {
+                then(package);
+            }
+            else
+            {
+                package.Dispose();
+            }
+        });
+
+    private void ConfirmUpload(string title, string from, string folder, string to, (string Name, string Version)? provision, LocalPackage? package)
+    {
+        var dialog = new ConfirmDialog($"{Context}: {title}")
+        {
+            Details = Facts(("From", from), ("To", $"image store › {to}")),
+            Warning = provision is null
+                ? "Whatever is already there under that name is overwritten."
+                : "Registers its type once uploaded; :types shows it once it's available.",
+        };
+        Dialogs.Confirm(dialog, result =>
+        {
+            if (result.Confirmed && shell.StillOn(session))
+            {
+                StartUpload(title, folder, to, provision, package);
+            }
+            else
+            {
+                package?.Dispose();
+            }
+        });
+    }
+
+    private void StartUpload(string title, string folder, string to, (string Name, string Version)? provision, LocalPackage? package)
+    {
+        var task = shell.Activity.Start(Context, title);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (provision is var (name, version))
+                {
+                    await PackageUploads.RefuseProvisionedAsync(session, name, version, CancellationToken.None);
+                }
+                var operation = PackageUploads.Begin(session, to, title);
+                await Task.WhenAll(PackageUploads.RunAsync(session, operation, folder, to, provision), FollowAsync(operation, task));
+            }
+            catch (Exception ex)
+            {
+                Failed(task, title, ex);
+            }
+            finally
+            {
+                package?.Dispose();
+            }
+        });
+    }
+
+    private static ConfirmRisk RiskOf(ActionDef action) => action.Risk == Risk.Destructive ? ConfirmRisk.Destructive : ConfirmRisk.Normal;
+
+    private static IEnumerable<StyledText> Footnotes(int count, string? note)
+    {
+        if (count > Listed)
+        {
+            yield return Styles.Muted($"  and {count - Listed} more");
+        }
+        if (note is not null)
+        {
+            yield return Styles.Muted(note);
+        }
+    }
+
+    private static string Noun(string kind) => kind switch
+    {
+        "codepackage" => "code package",
+        "type" => "application type",
+        "store" => "image store entry",
+        _ => kind,
+    };
+
+    private static string Join(string folder, string name) => folder.Length == 0 ? name : $"{folder}/{name}";
+
+    /// <summary>"From  /src/pkg" lines for a confirmation.</summary>
+    private static IReadOnlyList<StyledText> Facts(params (string Label, string Value)[] facts)
+    {
+        var width = facts.Max(f => f.Label.Length) + 2;
+        return facts.Select(f => StyledText.Of(f.Label.PadRight(width)).Fg(Theme.Current.Muted).Append(f.Value).Fg(Theme.Current.Foreground)).ToList();
+    }
+}

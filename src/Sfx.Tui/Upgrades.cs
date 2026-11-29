@@ -9,15 +9,14 @@ public sealed partial class Views
 {
     private UpgradeQueries? _upgrades;
 
-    private UpgradeQueries UpgradeQueries => _upgrades ??= new UpgradeQueries(queries);
+    private UpgradeQueries UpgradeQueries => _upgrades ??= new UpgradeQueries(session.Queries);
 
     /// <summary>The cluster's upgrade and every application's, running ones first.</summary>
-    /// <param name="clusterName">The context's name, which confirming a cluster upgrade asks to type.</param>
-    public IResourceView Upgrades(string clusterName = "cluster") =>
+    public IResourceView Upgrades() =>
         new ResourceView<UpgradeRow>("upgrades", "upgrades", UpgradeQueries.GetUpgradesAsync, u => u.Kind + u.Name) { Empty = "no upgrades" }
             .HighlightingChanges()
-            .Describing(u => DescribeUpgrade(u, clusterName))
-            .Acting(UpgradeRowActions(clusterName), host)
+            .Describing(DescribeUpgrade)
+            .Acting(UpgradeActions())
             .Column("NAME", Constraint.Fill(2), u => Plain(u.Name), u => u.Name)
             .Column("KIND", Constraint.Length(11), u => Plain(u.Kind), u => u.Kind)
             .Column("VERSION", Constraint.Fill(2), u => Plain(u.From.Length > 0 ? $"{u.From} → {u.Report.Target}" : u.Report.Target), u => u.Report.Target)
@@ -38,17 +37,17 @@ public sealed partial class Views
             ? Colored("finishing", Cellar.Theming.Theme.Current.Warning)
             : UpgradeState(upgrade.Report.State);
 
-    public IResourceView DescribeUpgrade(UpgradeRow upgrade, string clusterName = "cluster") =>
+    public IResourceView DescribeUpgrade(UpgradeRow upgrade) =>
         new DescribeView(
             "upgrade",
             upgrade.Name,
             [
                 Tab("Progress", async ct => Lines.Upgrade(upgrade.ApplicationId is { } id
-                    ? UpgradeReport.From(await _inspect.GetApplicationUpgradeAsync(id, ct))
-                    : UpgradeReport.From(await _inspect.GetClusterUpgradeAsync(ct)))),
+                    ? UpgradeReport.From(await session.Inspector.GetApplicationUpgradeAsync(id, ct))
+                    : UpgradeReport.From(await session.Inspector.GetClusterUpgradeAsync(ct)))),
                 Tab("Raw", async ct => Lines.Json(upgrade.ApplicationId is { } id
-                    ? await _inspect.GetApplicationUpgradeAsync(id, ct)
-                    : await _inspect.GetClusterUpgradeAsync(ct))),
+                    ? await session.Inspector.GetApplicationUpgradeAsync(id, ct)
+                    : await session.Inspector.GetClusterUpgradeAsync(ct))),
             ],
-            actions: Bind(UpgradeRowActions(clusterName), upgrade, "Upgrade"));
+            actions: Bind(UpgradeActions(), upgrade, "Upgrade"));
 }

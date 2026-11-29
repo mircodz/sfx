@@ -45,7 +45,8 @@ public static class Targets
         };
     }
 
-    public static Dictionary<string, string> Partition(string partitionId, string serviceId) => new() { ["partitionId"] = partitionId, ["serviceId"] = serviceId };
+    public static Dictionary<string, string> Partition(string partitionId, string serviceId) =>
+        new() { ["partitionId"] = partitionId, ["serviceId"] = serviceId };
 
     public static Dictionary<string, string> Replica(string partitionId, ReplicaRow replica, string serviceId, string serviceKind) => new()
     {

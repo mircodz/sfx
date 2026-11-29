@@ -39,13 +39,13 @@ public sealed class ActivityTests : IDisposable
     {
         var log = Log();
         log.Append("prod", "https://prod/", "Earlier change", "ok");
-        var clock = new ManualClock(DateTimeOffset.UtcNow.AddMinutes(1));
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
         var activity = new SessionActivity(log, clock);
 
         var done = activity.Start("dev", "Restart replica 1");
         clock.Now += TimeSpan.FromSeconds(2);
         done.Fail("nope");
-        activity.Logged(done, log.Append("dev", "http://dev/", "Restart replica 1", "failed: nope"));
+        log.Append("dev", "http://dev/", "Restart replica 1", "failed: nope");
         clock.Now += TimeSpan.FromSeconds(1);
         activity.Start("dev", "Move replica 2");
 
@@ -65,7 +65,7 @@ public sealed class ActivityTests : IDisposable
         var activity = new SessionActivity(log);
 
         var task = activity.Start("dev", "Restart node _Node_1");
-        activity.Logged(task, log.Append("dev", "http://dev/", "Restart node _Node_1", "ok"));
+        log.Append("dev", "http://dev/", "Restart node _Node_1", "ok");
         task.Report(null, "requested");
         task.Report(0.5, "restarting");
 

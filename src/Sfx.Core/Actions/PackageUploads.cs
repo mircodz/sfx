@@ -40,7 +40,8 @@ public static class PackageUploads
         using var timeout = new CancellationTokenSource(Timeout);
         try
         {
-            await s.ImageStore.UploadFolderAsync(folder, storePath, new Reporter(p => s.Progress(operation, "Uploading " + Progress(p), p.Fraction)), timeout.Token);
+            var reporter = new Reporter(p => s.Progress(operation, "Uploading " + Progress(p), p.Fraction));
+            await s.ImageStore.UploadFolderAsync(folder, storePath, reporter, timeout.Token);
         }
         catch (Exception ex)
         {
@@ -97,7 +98,7 @@ public static class PackageUploads
     };
 
     /// <summary>Reports on the uploading thread, never going backwards (files upload in parallel).</summary>
-    private sealed class Reporter(Action<UploadProgress> report) : IProgress<UploadProgress>
+    internal sealed class Reporter(Action<UploadProgress> report) : IProgress<UploadProgress>
     {
         private readonly Lock _lock = new();
         private UploadProgress? _last;

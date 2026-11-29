@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Cellar.Layout;
 using Cellar.Text;
 using Cellar.Theming;
@@ -15,73 +16,31 @@ public sealed record ActivityRow(DateTimeOffset Time, string Context, string Act
 
 /// <summary>
 /// The changes of this session, running ones included, as Cellar <see cref="Cellar.Widgets.Activity"/> tasks (the
-/// footer's strip shows them), with the context each was made in. Finished ones are also in the action log;
-/// <see cref="Rows"/> merges both, so each change shows once.
+/// footer's strip shows them), with the context each was made in. They're also in the action log; <see cref="Rows"/>
+/// merges both, so each change shows once.
 /// </summary>
 public sealed class SessionActivity(ActionLog log, TimeProvider? clock = null)
 {
-    private readonly object _lock = new();
-    private readonly Dictionary<long, (string Context, ActionLogEntry? Logged)> _tasks = [];
+    private static readonly TimeSpan LoggedWithin = TimeSpan.FromSeconds(1);
+
+    private readonly ConcurrentDictionary<long, string> _contexts = [];
 
     public Activity Tasks { get; } = new(clock) { KeepFinished = 100 };
 
     public ActivityTask Start(string context, string action)
     {
         var task = Tasks.Start(action);
-        lock (_lock)
-        {
-            _tasks[task.Id] = (context, null);
-        }
+        _contexts[task.Id] = context;
         return task;
     }
 
-    /// <summary>Notes the task's line in the action log, so <see cref="Rows"/> doesn't list it twice.</summary>
-    public void Logged(ActivityTask task, ActionLogEntry? entry)
-    {
-        lock (_lock)
-        {
-            if (_tasks.TryGetValue(task.Id, out var known))
-            {
-                _tasks[task.Id] = known with { Logged = entry };
-            }
-        }
-    }
-
-    /// <summary>This session's operations and the action log's earlier entries, newest first.</summary>
+    /// <summary>This session's operations and the action log's other entries, newest first.</summary>
     public IReadOnlyList<ActivityRow> Rows()
     {
         var now = Tasks.Clock.GetUtcNow();
-        var snapshot = Tasks.Snapshot();
-        List<ActivityRow> session = [];
-        HashSet<ActionLogEntry> logged = [];
-        lock (_lock)
-        {
-            foreach (var task in snapshot)
-            {
-                var (context, entry) = _tasks.GetValueOrDefault(task.Id, ("", null));
-                if (entry is not null)
-                {
-                    logged.Add(entry);
-                }
-                session.Add(new ActivityRow(
-                    task.Started.ToLocalTime(),
-                    context,
-                    task.Title,
-                    task.State switch
-                    {
-                        ActivityState.Running => "running",
-                        ActivityState.Succeeded => "ok",
-                        ActivityState.Failed => "failed",
-                        _ => "canceled",
-                    },
-                    task.Message ?? "",
-                    task.Elapsed(now),
-                    Environment.UserName));
-            }
-        }
-
+        var session = Tasks.Snapshot().Select(task => Row(task, now)).ToList();
         var earlier = log.ReadLast()
-            .Where(entry => !logged.Contains(entry))
+            .Where(entry => !session.Any(row => row.Context == entry.Context && row.Action == entry.Action && entry.Time >= row.Time - LoggedWithin))
             .Select(entry => new ActivityRow(
                 entry.Time,
                 entry.Context,
@@ -90,9 +49,24 @@ public sealed class SessionActivity(ActionLog log, TimeProvider? clock = null)
                 entry.Succeeded ? "" : entry.Outcome.StartsWith("failed: ", StringComparison.Ordinal) ? entry.Outcome[8..] : entry.Outcome,
                 null,
                 entry.User));
-
         return session.Concat(earlier).OrderByDescending(row => row.Time).ToList();
     }
+
+    private ActivityRow Row(ActivitySnapshot task, DateTimeOffset now) =>
+        new(
+            task.Started.ToLocalTime(),
+            _contexts.GetValueOrDefault(task.Id, ""),
+            task.Title,
+            task.State switch
+            {
+                ActivityState.Running => "running",
+                ActivityState.Succeeded => "ok",
+                ActivityState.Failed => "failed",
+                _ => "canceled",
+            },
+            task.Message ?? "",
+            task.Elapsed(now),
+            Environment.UserName);
 }
 
 public sealed partial class Views

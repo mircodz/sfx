@@ -5,7 +5,9 @@ using Cellar.Terminal;
 using Cellar.Text;
 using Cellar.Theming;
 using Cellar.Widgets;
+using System.Diagnostics.CodeAnalysis;
 using Sfx.Core;
+using Sfx.Core.Actions;
 using Prompt = Cellar.Widgets.CommandLine;
 
 namespace Sfx.Tui;
@@ -25,7 +27,6 @@ internal sealed class Shell
     private const string ClusterPage = "cluster";
     private const string ContextsPage = "contexts";
 
-    private static readonly TimeSpan TrackEvery = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan SummaryEvery = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan SearchIndexFor = TimeSpan.FromSeconds(30);
 
@@ -44,11 +45,13 @@ internal sealed class Shell
     private readonly SpinnerStatusItem _loadingItem;
     private readonly StatusItem _updatedItem;
     private readonly ActionLog _log;
+    private readonly Dialogs _dialogs;
     private readonly SessionActivity _activity;
     private readonly Label _summary = new(StyledText.Empty());
     private readonly bool _readOnly;
 
-    private ClusterSession _session;
+    private ActionSession _session;
+    private ActionFlow _flow;
     private Views _views;
     private bool _power;
     private CancellationTokenSource? _loading;
@@ -57,24 +60,20 @@ internal sealed class Shell
     private TimeSpan _refreshInterval;
     private CancellationTokenSource? _autoRefresh;
     private StyledText? _loadError;
-    private List<Operation>? _batch;
-    private bool _batchRefused;
     private DateTime _summaryAt;
     private bool _summaryLoading;
-    private (DateTime At, string Text)? _lastError;
-    private (ClusterSession Session, DateTime At, Task<IReadOnlyList<SearchHit>> Index)? _searchIndex;
+    private (ActionSession Session, DateTime At, Task<IReadOnlyList<SearchHit>> Index)? _searchIndex;
 
     /// <param name="readOnly"><c>--readonly</c>: every context connected to in this run is read-only.</param>
     public Shell(App app, ClusterSession session, ClusterConnector connector, ContextStore store, TimeSpan refreshInterval, bool readOnly = false)
     {
         _app = app;
         _readOnly = readOnly;
-        _session = session;
-        _power = session.Context.Power;
-        _views = new Views(session.Queries, new SessionHost(this, session));
         _connector = connector;
         _store = store;
         _log = new ActionLog(SfxHost.ActionLogPath(store));
+        _dialogs = new Dialogs(app, _line);
+        Attach(session);
         _activity = new SessionActivity(_log);
         _contexts = Views.Contexts(store, () => _session.Context.Name, Connect, Resolve);
         _contexts.Reload = Refresh;
@@ -170,6 +169,13 @@ internal sealed class Shell
     /// <summary>The current context's pages and actions, for tests.</summary>
     internal Views Views => _views;
 
+    internal Dialogs Dialogs => _dialogs;
+
+    internal SessionActivity Activity => _activity;
+
+    /// <summary>Whether power actions are unlocked, with <c>:power</c>.</summary>
+    internal bool Power => _power;
+
     /// <summary>The footer's message, for tests.</summary>
     internal string? Message => Status.Message?.Text.PlainText;
 
@@ -200,7 +206,7 @@ internal sealed class Shell
             ArgumentHint = "[text|partition id]",
             Footer = "find",
         },
-        new("last-error", "Show the last error in full", ShowLastError) { Keys = ["!"], Commands = ["error", "errors"] },
+        new("last-error", "Show the last error in full", _dialogs.ShowLastError) { Keys = ["!"], Commands = ["error", "errors"] },
         new("quit", "Quit", _app.Quit) { Keys = ["q", "ctrl+c"], Commands = ["quit", "q"], Footer = "quit" },
 
         new("back", "Back", Back) { Group = Navigation, Keys = ["backspace", "h"], Commands = ["back"], Footer = "back" },
@@ -232,9 +238,9 @@ internal sealed class Shell
         {
             Commands = ["provision"],
             ArgumentHint = "<path>",
-            When = () => Allows(ActionRisk.Confirm, power: false),
+            When = () => !_session.ReadOnly,
         },
-        new("go.upgrades", "Upgrades of the cluster and applications", () => ShowRoot(_views.Upgrades(_session.Context.Name)))
+        new("go.upgrades", "Upgrades of the cluster and applications", () => ShowRoot(_views.Upgrades()))
         {
             Group = PagesGroup,
             Commands = ["upgrades", "updates", "up"],
@@ -404,14 +410,11 @@ internal sealed class Shell
         UpdateStatus();
     }
 
-    public bool Allows(ActionRisk risk, bool power) =>
-        (risk == ActionRisk.None || !_session.Context.ReadOnly) && (!power || _power);
-
     /// <summary>
     /// Whether <paramref name="session"/>, the one an action was started on, is still the one in use; if not, says
     /// nothing was done. Checked again once each dialog is answered, as the context may have been switched meanwhile.
     /// </summary>
-    private bool StillOn(ClusterSession session)
+    internal bool StillOn(ActionSession session)
     {
         if (session == _session)
         {
@@ -421,461 +424,6 @@ internal sealed class Shell
         Warn($"You switched to {_session.Context.Name}; this was for {session.Context.Name}. Nothing was done.");
         return false;
     }
-
-    private void Run(ClusterSession session, Operation operation)
-    {
-        if (_batch is not null)
-        {
-            _batch.Add(operation);
-            return;
-        }
-
-        if (!StillOn(session))
-        {
-            return;
-        }
-
-        if (session.Context.ReadOnly)
-        {
-            Warn($"{session.Context.Name} is read-only");
-            return;
-        }
-
-        Confirm(session, operation, back: null);
-    }
-
-    /// <summary>Asks before anything that changes the cluster; <paramref name="back"/> runs when the answer is no.</summary>
-    private void Confirm(ClusterSession session, Operation operation, Action? back)
-    {
-        if (operation.Risk == ActionRisk.None)
-        {
-            Execute(session, operation, new HashSet<char>());
-            return;
-        }
-
-        ConfirmDialog.Show(_app, Confirmations.For(session.Context.Name, operation), result =>
-        {
-            if (!result.Confirmed)
-            {
-                if (session == _session)
-                {
-                    back?.Invoke();
-                }
-            }
-            else if (StillOn(session))
-            {
-                Execute(session, operation, Confirmations.Chosen(result));
-            }
-        }, DialogWidth(60));
-    }
-
-    private int DialogWidth(int percent) => Math.Max(44, _app.Size.Width * percent / 100);
-
-    private void Batch(ClusterSession session, string title, Action queue, string? note, Action? started)
-    {
-        if (!StillOn(session))
-        {
-            return;
-        }
-
-        if (session.Context.ReadOnly)
-        {
-            Warn($"{session.Context.Name} is read-only");
-            return;
-        }
-
-        List<Operation> operations = [];
-        _batch = operations;
-        _batchRefused = false;
-        try
-        {
-            queue();
-        }
-        finally
-        {
-            _batch = null;
-        }
-
-        if (_batchRefused || operations.Count == 0)
-        {
-            Warn("that action works on one row at a time; esc clears the marks");
-            return;
-        }
-
-        ConfirmDialog.Show(_app, Confirmations.ForBatch(session.Context.Name, title, operations, note), result =>
-        {
-            if (result.Confirmed && StillOn(session))
-            {
-                started?.Invoke();
-                ExecuteAll(session, title, operations, Confirmations.Chosen(result));
-            }
-        }, DialogWidth(60));
-    }
-
-    /// <summary>
-    /// Runs the operation off the UI thread, as a task in the activity strip; the outcome goes to the action log.
-    /// Once the cluster has accepted it, a change it carries out over time is followed until it's done.
-    /// </summary>
-    private void Execute(ClusterSession session, Operation operation, IReadOnlySet<char> options)
-    {
-        var title = Titled(operation, options);
-        var task = _activity.Start(session.Context.Name, title);
-        operation.Progress?.Attach(state => task.Report(state.Fraction, state.Detail));
-        _ = Task.Run(async () =>
-        {
-            var requested = DateTimeOffset.UtcNow;
-            try
-            {
-                await operation.Run(CancellationToken.None, options);
-            }
-            catch (Exception ex)
-            {
-                var message = ex.GetBaseException().Message;
-                Log(session, title, "failed: " + message, task);
-                task.Fail(message);
-                Post(() => Error($"{title}: {message}"));
-                return;
-            }
-
-            Log(session, title, "ok", task);
-            Post(() => RefreshIf(session));
-            if (operation.Track is null)
-            {
-                task.Succeed();
-                return;
-            }
-
-            task.Report(null, "requested");
-            await TrackAsync(operation, task, requested, session);
-        });
-    }
-
-    /// <summary>Asks the cluster where the change has got to every few seconds, until it's done or the time is up.</summary>
-    private async Task TrackAsync(Operation operation, ActivityTask task, DateTimeOffset requested, ClusterSession session)
-    {
-        var detail = "requested";
-        while (DateTimeOffset.UtcNow - requested < operation.TrackFor)
-        {
-            await Task.Delay(TrackEvery);
-            OperationState state;
-            try
-            {
-                state = await operation.Track!(DateTimeOffset.UtcNow - requested, CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                // The cluster may not answer while a node restarts; keep asking.
-                task.Report(null, detail = "can't tell yet: " + ex.GetBaseException().Message);
-                continue;
-            }
-
-            detail = state.Detail;
-            task.Report(state.Fraction, detail);
-            if (state.Done)
-            {
-                if (state.Failed)
-                {
-                    task.Fail(detail);
-                }
-                else
-                {
-                    task.Succeed(detail);
-                }
-                Post(() => RefreshIf(session));
-                return;
-            }
-        }
-
-        task.Cancel($"stopped following it after {RefreshInterval.Format(operation.TrackFor)}: {detail}");
-    }
-
-    /// <summary>Runs operations one after another as one task, and stops at the first that fails.</summary>
-    private void ExecuteAll(ClusterSession session, string title, IReadOnlyList<Operation> operations, IReadOnlySet<char> options)
-    {
-        var task = _activity.Start(session.Context.Name, title);
-        _ = Task.Run(async () =>
-        {
-            for (var i = 0; i < operations.Count; i++)
-            {
-                var operation = operations[i];
-                var each = Titled(operation, options);
-                task.Report((double)i / operations.Count, $"{i} of {operations.Count} done; {each}");
-                try
-                {
-                    await operation.Run(CancellationToken.None, options);
-                    Log(session, each, "ok", null);
-                }
-                catch (Exception ex)
-                {
-                    var message = ex.GetBaseException().Message;
-                    Log(session, each, "failed: " + message, null);
-                    task.Fail($"{each}: {message} ({i} of {operations.Count} done)");
-                    Post(() =>
-                    {
-                        Error($"{each}: {message}");
-                        RefreshIf(session);
-                    });
-                    return;
-                }
-            }
-
-            task.Succeed($"{operations.Count} of {operations.Count} done");
-            Post(() => RefreshIf(session));
-        });
-    }
-
-    private static string Titled(Operation operation, IReadOnlySet<char> options) =>
-        operation.Title + string.Concat(operation.Options?.Where(o => options.Contains(o.Key)).Select(o => $" ({o.Label})") ?? []);
-
-    private void Log(ClusterSession session, string title, string outcome, ActivityTask? task)
-    {
-        try
-        {
-            var entry = _log.Append(session.Context.Name, session.Endpoint.ToString(), title, outcome);
-            if (task is not null)
-            {
-                _activity.Logged(task, entry);
-            }
-        }
-        catch (IOException)
-        {
-        }
-    }
-
-    private void Pick(ClusterSession session, string title, Func<CancellationToken, Task<IReadOnlyList<Choice>>> load)
-    {
-        if (_batch is not null)
-        {
-            _batchRefused = true;
-            return;
-        }
-
-        if (!StillOn(session))
-        {
-            return;
-        }
-
-        // The question stays in the footer while the list loads and while it's open.
-        var question = StyledText.Of(title);
-        Status.Show(question, StatusLevel.Info, Timeout.InfiniteTimeSpan);
-        void Done()
-        {
-            if (ReferenceEquals(Status.Message?.Text, question))
-            {
-                Status.Dismiss();
-            }
-        }
-
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                var choices = await load(CancellationToken.None);
-                Post(() =>
-                {
-                    if (_app.TopOverlay is not null || !StillOn(session))
-                    {
-                        Done();
-                        return;
-                    }
-                    ShowPick(session, choices, Done);
-                });
-            }
-            catch (Exception ex)
-            {
-                Post(() => Error(ex.GetBaseException().Message));
-            }
-        });
-    }
-
-    private void ShowPick(ClusterSession session, IReadOnlyList<Choice> choices, Action done)
-    {
-        var palette = new CommandPalette(choices.Select(choice => new Command(
-            choice.Title,
-            () =>
-            {
-                if (StillOn(session))
-                {
-                    choice.Pick();
-                }
-            },
-            choice.Subtitle ?? "")));
-        var overlay = new Overlay(palette)
-        {
-            Placement = OverlayPlacement.Top,
-            WidthPercent = 60,
-            Height = Math.Min(choices.Count + 4, Math.Max(8, _app.Size.Height - 4)),
-            Margin = 3,
-            Modal = true,
-            ScrimOpacity = 0.4,
-        };
-        // Runs after the choice, which may have opened a confirmation; only this list is closed.
-        void Close()
-        {
-            _app.RemoveOverlay(overlay);
-            done();
-        }
-        palette.OnAfterRun = Close;
-        palette.OnCancel = Close;
-        _app.PushOverlay(overlay);
-    }
-
-    private void Ask(ClusterSession session, string label, string initial, Func<string, string?>? validate, Action<string> submit)
-    {
-        if (_batch is not null)
-        {
-            _batchRefused = true;
-            return;
-        }
-
-        if (!StillOn(session))
-        {
-            return;
-        }
-
-        _line.Ask(label, initial, validate, text =>
-        {
-            if (StillOn(session))
-            {
-                submit(text.Trim());
-            }
-        });
-    }
-
-    private void Edit(
-        ClusterSession session,
-        string title,
-        Func<CancellationToken, Task<IReadOnlyList<FormField>>> load,
-        Func<IReadOnlyList<FormField>, Operation> review,
-        bool unchanged)
-    {
-        if (_batch is not null)
-        {
-            _batchRefused = true;
-            return;
-        }
-
-        if (!StillOn(session))
-        {
-            return;
-        }
-
-        if (session.Context.ReadOnly)
-        {
-            Warn($"{session.Context.Name} is read-only");
-            return;
-        }
-
-        var loading = StyledText.Of(title + "…");
-        Status.Show(loading, StatusLevel.Info, Timeout.InfiniteTimeSpan);
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                var fields = await load(CancellationToken.None);
-                Post(() =>
-                {
-                    if (ReferenceEquals(Status.Message?.Text, loading))
-                    {
-                        Status.Dismiss();
-                    }
-                    if (_app.TopOverlay is null && StillOn(session))
-                    {
-                        ShowForm(session, title, fields, review, unchanged);
-                    }
-                });
-            }
-            catch (Exception ex)
-            {
-                Post(() => Error($"{title}: {ex.GetBaseException().Message}"));
-            }
-        });
-    }
-
-    /// <summary>
-    /// The form, then its review: the confirmation lists what changed, and no goes back to the form. A review that
-    /// refuses what was typed says why and opens the form again, as it was.
-    /// </summary>
-    private void ShowForm(
-        ClusterSession session,
-        string title,
-        IReadOnlyList<FormField> fields,
-        Func<IReadOnlyList<FormField>, Operation> review,
-        bool unchanged)
-    {
-        var dialog = FormDialog.Show(_app, $" {title} ", fields, _ =>
-        {
-            if (!StillOn(session))
-            {
-                return;
-            }
-
-            Operation operation;
-            try
-            {
-                operation = review(fields);
-            }
-            catch (Exception ex) when (ex is SfxException or FormatException or InvalidOperationException or ArgumentException)
-            {
-                Error($"{title}: {ex.Message}");
-                ShowForm(session, title, fields, review, unchanged);
-                return;
-            }
-            Confirm(session, operation, back: () => ShowForm(session, title, fields, review, unchanged));
-        }, width: Math.Min(_app.Size.Width - 4, Math.Max(60, _app.Size.Width * 60 / 100)));
-        dialog.Form.AllowEmptySubmit = unchanged;
-    }
-
-    private void Load<T>(ClusterSession session, string title, Func<CancellationToken, Task<T>> load, Action<T> then)
-    {
-        if (_batch is not null)
-        {
-            _batchRefused = true;
-            return;
-        }
-
-        var loading = StyledText.Of(title + "…");
-        Status.Show(loading, StatusLevel.Info, Timeout.InfiniteTimeSpan);
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                var value = await load(CancellationToken.None);
-                Post(() =>
-                {
-                    if (ReferenceEquals(Status.Message?.Text, loading))
-                    {
-                        Status.Dismiss();
-                    }
-                    if (session == _session)
-                    {
-                        then(value);
-                    }
-                });
-            }
-            catch (Exception ex)
-            {
-                Post(() => Error($"{title}: {ex.GetBaseException().Message}"));
-            }
-        });
-    }
-
-    private void Open(ClusterSession session, string title, Func<CancellationToken, Task<IReadOnlyList<IResourceView>>> load, bool replace) =>
-        Load(session, title, load, pages =>
-        {
-            if (pages.Count == 0)
-            {
-                return;
-            }
-            if (replace)
-            {
-                ShowRoot(pages[0]);
-            }
-            foreach (var page in pages.Skip(replace ? 1 : 0))
-            {
-                Push(page);
-            }
-        });
 
     public void Command(string text) => _line.Open(_commands, text);
 
@@ -929,28 +477,6 @@ internal sealed class Shell
         return index;
     }
 
-    /// <summary><c>!</c>: the last error, whole, however long; the status line only has room for its start.</summary>
-    private void ShowLastError()
-    {
-        if (_lastError is not { } error)
-        {
-            Info("no errors so far");
-            return;
-        }
-
-        var viewer = new TextViewer($"{error.At:HH:mm:ss}\n\n{error.Text}") { Wrap = true, SearchPrompt = false };
-        var panel = new Panel(viewer, " last error · esc closes ") { BorderStyle = BorderStyle.Rounded };
-        var width = Math.Max(40, _app.Size.Width * 70 / 100);
-        var lines = error.Text.Split('\n').Sum(line => Math.Max(1, (line.Length + width - 5) / Math.Max(1, width - 4))) + 2;
-        _app.PushOverlay(new Overlay(panel)
-        {
-            Width = width,
-            Height = Math.Min(lines + 2, Math.Max(5, _app.Size.Height - 4)),
-            Modal = true,
-            ScrimOpacity = 0.4,
-        });
-    }
-
     /// <summary><c>:provision path</c>: uploads and provisions a package from this machine; without a path, asks for one.</summary>
     private void Provision(string? path)
     {
@@ -959,7 +485,7 @@ internal sealed class Shell
             Command("provision ");
             return;
         }
-        _views.ProvisionLocal(path);
+        _flow.Provision(path);
     }
 
     private void Copy()
@@ -1013,7 +539,28 @@ internal sealed class Shell
     {
         view.Navigate = Push;
         view.Reload = Refresh;
+        view.Warn = Warn;
         _pages[view.Widget] = view;
+    }
+
+    /// <summary>
+    /// Shows <paramref name="pages"/>, the first one at the bottom: with <paramref name="replace"/>, instead of the pages
+    /// shown now; otherwise on top of them.
+    /// </summary>
+    internal void Show(IReadOnlyList<IResourceView> pages, bool replace)
+    {
+        if (pages.Count == 0)
+        {
+            return;
+        }
+        if (replace)
+        {
+            ShowRoot(pages[0]);
+        }
+        foreach (var page in pages.Skip(replace ? 1 : 0))
+        {
+            Push(page);
+        }
     }
 
     private void OnNavigated()
@@ -1041,8 +588,7 @@ internal sealed class Shell
         var context = Resolve(saved).Context;
         _connecting?.Cancel();
         var connecting = _connecting = new CancellationTokenSource();
-        var message = StyledText.Of($"connecting to {context.Name}…");
-        Status.Show(message, StatusLevel.Info, Timeout.InfiniteTimeSpan);
+        var message = _dialogs.Say($"connecting to {context.Name}…");
 
         _ = Task.Run(async () =>
         {
@@ -1056,10 +602,7 @@ internal sealed class Shell
                         return;
                     }
                     _connecting = null;
-                    if (ReferenceEquals(Status.Message?.Text, message))
-                    {
-                        Status.Dismiss();
-                    }
+                    _dialogs.Clear(message);
                     Use(session);
                 });
             }
@@ -1083,9 +626,7 @@ internal sealed class Shell
     /// <summary>Switches to a connected session; internal so tests can switch without a cluster.</summary>
     internal void Use(ClusterSession session)
     {
-        _session = session;
-        _power = session.Context.Power;
-        _views = new Views(session.Queries, new SessionHost(this, session));
+        Attach(session);
         _summary.Content = StyledText.Empty();
         _summaryAt = default;
         _store.Active = session.Context.Name;
@@ -1100,10 +641,25 @@ internal sealed class Shell
         }
     }
 
-    private void RefreshIf(ClusterSession session)
+    /// <summary>Its actions work on the session's pages and actions, which know nothing of what came before.</summary>
+    [MemberNotNull(nameof(_session), nameof(_flow), nameof(_views))]
+    private void Attach(ClusterSession session)
+    {
+        _session = new ActionSession(session, _log);
+        _power = session.Context.Power;
+        _flow = new ActionFlow(this, _session);
+        _views = new Views(_session, _flow);
+        // Read now, so the actions that depend on them are offered by the time they're asked for.
+        _ = _session.GetSystemServicesAsync(CancellationToken.None);
+        _ = _session.ClusterUpgrades.IsAzureManagedAsync(CancellationToken.None);
+    }
+
+    /// <summary>An action changed the cluster: what's shown of it is read again, if it's still the one shown.</summary>
+    internal void Changed(ActionSession session)
     {
         if (session == _session)
         {
+            _views.StoreChanged();
             Refresh();
         }
     }
@@ -1266,17 +822,11 @@ internal sealed class Shell
 
     private void Post(Action action) => _app.Post(action);
 
-    private void Info(string text) => Status.Show(StyledText.Of(text), StatusLevel.Info);
+    private void Info(string text) => _dialogs.Info(text);
 
-    public void Warn(string text) => Status.Show(StyledText.Of(text), StatusLevel.Warning);
+    public void Warn(string text) => _dialogs.Warn(text);
 
-    private StyledText Error(string text)
-    {
-        _lastError = (DateTime.Now, text);
-        var message = StyledText.Of(text);
-        Status.ShowError(message);
-        return message;
-    }
+    private StyledText Error(string text) => _dialogs.Error(text);
 
     /// <summary>The context, its folder's label and the mode; then loading, or when it was updated.</summary>
     private void UpdateStatus()
@@ -1306,40 +856,6 @@ internal sealed class Shell
             _updatedItem.Text = Styles.Muted($"updated {at:HH:mm:ss}{every}");
             _updatedItem.ShortText = Styles.Muted($"{at:HH:mm:ss}");
         }
-    }
-
-    /// <summary>
-    /// What one session's pages offer their actions: whatever they start runs on, and is logged against, that session,
-    /// or not at all once the context has been switched.
-    /// </summary>
-    private sealed class SessionHost(Shell shell, ClusterSession session) : IActionHost
-    {
-        public void Run(Operation operation) => shell.Run(session, operation);
-
-        public void Batch(string title, Action queue, string? note = null, Action? started = null) => shell.Batch(session, title, queue, note, started);
-
-        public void Pick(string title, Func<CancellationToken, Task<IReadOnlyList<Choice>>> load) => shell.Pick(session, title, load);
-
-        public void Ask(string label, string initial, Func<string, string?>? validate, Action<string> submit) =>
-            shell.Ask(session, label, initial, validate, submit);
-
-        public void Edit(
-            string title,
-            Func<CancellationToken, Task<IReadOnlyList<FormField>>> load,
-            Func<IReadOnlyList<FormField>, Operation> review,
-            bool unchanged = false) =>
-            shell.Edit(session, title, load, review, unchanged);
-
-        public void Load<T>(string title, Func<CancellationToken, Task<T>> load, Action<T> then) => shell.Load(session, title, load, then);
-
-        public void Open(string title, Func<CancellationToken, Task<IReadOnlyList<IResourceView>>> load, bool replace = false) =>
-            shell.Open(session, title, load, replace);
-
-        public void Warn(string message) => shell.Warn(message);
-
-        public void Command(string text) => shell.Command(text);
-
-        public bool Allows(ActionRisk risk, bool power) => shell.Allows(risk, power);
     }
 
     /// <summary>

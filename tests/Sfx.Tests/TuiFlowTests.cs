@@ -1,143 +1,100 @@
 using Cellar.Widgets;
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
+using Sfx.Core.Actions;
 using Sfx.Tui;
 
 namespace Sfx.Tests;
 
-/// <summary>How the terminal follows a change after the cluster accepted it.</summary>
-public class TrackingTests
+/// <summary>A form is the action's inputs as fields; the review lists what changed.</summary>
+public class ActionFormTests
 {
-    private static ReplicaRow Replica(string id, string node, string role) => new(id, node, role, "Ready", HealthState.Ok, "addr");
+    private static Args Service(ServiceDescription description) =>
+        new(Targets.Service("App~Svc", "App", "fabric:/App/Svc", description is StatefulServiceDescription ? "Stateful" : "Stateless", description));
 
-    [Fact]
-    public void A_secondary_has_moved_once_it_is_off_its_node_and_on_the_one_asked_for()
-    {
-        Assert.Equal("still on _Node_1", Tracking.ReplicaMove("ActiveSecondary", "2", "_Node_1", null, [Replica("2", "_Node_1", "ActiveSecondary")]).Detail);
-        Assert.False(Tracking.ReplicaMove("ActiveSecondary", "2", "_Node_1", "_Node_3", [Replica("3", "_Node_2", "ActiveSecondary")]).Done);
+    private static readonly StatefulServiceDescription StatefulDescription =
+        new(new ServiceName("fabric:/App/Svc"), "SvcType", new SingletonPartitionSchemeDescription(), 3, 2, true);
 
-        var moved = Tracking.ReplicaMove("ActiveSecondary", "2", "_Node_1", "_Node_3", [Replica("4", "_Node_3", "ActiveSecondary")]);
-        Assert.True(moved.Done);
-        Assert.Equal("on _Node_3", moved.Detail);
-    }
+    private static readonly Args Stateful = Service(StatefulDescription);
 
-    [Fact]
-    public void A_primary_is_followed_by_its_role_as_its_id_may_change()
-    {
-        Assert.Equal("waiting for a new primary", Tracking.ReplicaMove("Primary", "1", "_Node_1", null, []).Detail);
-        Assert.False(Tracking.ReplicaMove("Primary", "1", "_Node_1", null, [Replica("1", "_Node_1", "Primary")]).Done);
-        Assert.True(Tracking.ReplicaMove("Primary", "1", "_Node_1", null, [Replica("9", "_Node_2", "Primary")]).Done);
-    }
+    private static readonly Args Stateless =
+        Service(new StatelessServiceDescription(new ServiceName("fabric:/App/Svc"), "SvcType", new SingletonPartitionSchemeDescription(), 2));
 
-    [Fact]
-    public void Scaling_counts_the_partitions_at_the_new_size()
-    {
-        var running = Tracking.Scale(3, [("Ready", 3), ("Ready", 2)], stateful: true);
-        Assert.False(running.Done);
-        Assert.Equal("1 of 2 partitions at 3 replicas", running.Detail);
-        Assert.Equal(0.5, running.Fraction);
+    private static readonly ActionDef Scale = Catalogue.Find("service.scale")!;
 
-        Assert.True(Tracking.Scale(3, [("Ready", 3), ("Ready", 3)], stateful: true).Done);
-        Assert.True(Tracking.Scale(-1, [], stateful: false).Done);
-        Assert.False(Tracking.Scale(2, [], stateful: false).Done);
-    }
+    private static ActionForm Form(ActionDef action, Args target) => ActionForms.Generic(action.Inputs!(target));
 
-    [Fact]
-    public void A_restarted_node_is_done_once_it_has_been_up_for_less_than_since_the_request()
-    {
-        NodeRow Node(string status, TimeSpan? uptime) => new("_Node_1", "host", "NodeType0", status, HealthState.Ok, "1", "fd:/1", false, "10.0", uptime);
-
-        Assert.Equal("node is Down", Tracking.NodeRestart(Node("Down", null), TimeSpan.FromSeconds(30)).Detail);
-        Assert.Equal("node is Unknown", Tracking.NodeRestart(null, TimeSpan.FromSeconds(30)).Detail);
-        Assert.False(Tracking.NodeRestart(Node("Up", TimeSpan.FromDays(1)), TimeSpan.FromSeconds(30)).Done);
-        Assert.True(Tracking.NodeRestart(Node("Up", TimeSpan.FromSeconds(10)), TimeSpan.FromSeconds(30)).Done);
-    }
-
-    [Fact]
-    public void Node_status_and_deletes_settle_when_the_cluster_says_so()
-    {
-        Assert.True(Tracking.NodeStatus("Disabled", "Disabled").Done);
-        Assert.Equal("node is Disabling", Tracking.NodeStatus("Disabled", "Disabling").Detail);
-        Assert.Equal(("gone", true), (Tracking.Gone(false).Detail, Tracking.Gone(false).Done));
-        Assert.False(Tracking.Gone(true).Done);
-    }
-}
-
-/// <summary>Edits go through a form, then a review of what changed.</summary>
-public class ScaleFormTests
-{
-    private readonly FakeHost _host = new();
-    private readonly Views _views;
-
-    public ScaleFormTests() => _views = new Views(new ClusterQueries(null!), _host);
-
-    private static ServiceRow Service(string kind) => new("App~Svc", "fabric:/App/Svc", "SvcType", kind, "Active", HealthState.Ok);
+    private static FormField Field(ActionForm form, string key) => form.Fields.Single(f => f.Key == key);
 
     [Fact]
     public void Stateful_services_scale_their_replica_set_and_the_review_lists_each_change()
     {
-        var fields = Views.StatefulScaleFields(3, 2);
-        fields[0].Value = "5";
+        var form = Form(Scale, Stateful);
+        Assert.Equal(["count", "min"], form.Fields.Select(f => f.Key));
+        Assert.True(Field(form, "count").Integer);
 
-        var operation = _views.ScaleOperation(Service("Stateful"), fields);
+        Field(form, "count").Value = "5";
 
-        Assert.Equal("Scale fabric:/App/Svc to 5 replicas", operation.Title);
-        Assert.Equal(ActionRisk.Confirm, operation.Risk);
-        Assert.NotNull(operation.Track);
-        var change = Assert.Single(operation.Details).PlainText;
-        Assert.Equal("Target replica set size  3 → 5", change);
-    }
-
-    [Fact]
-    public void The_minimum_is_checked_against_the_target_and_sent_only_when_changed()
-    {
-        var fields = Views.StatefulScaleFields(3, 2);
-        Assert.Equal("can't be more than the target size", fields[1].Check("4"));
-        Assert.Null(fields[1].Check("3"));
-
-        fields[1].Value = "3";
-        Assert.Equal("Scale fabric:/App/Svc to 3 replicas (min 3)", _views.ScaleOperation(Service("Stateful"), fields).Title);
+        Assert.Equal(["Target replica set size  3 → 5"], ActionForms.Changes(form.Fields).Select(c => c.PlainText));
+        Assert.Equal(new Dictionary<string, string> { ["count"] = "5", ["min"] = "2" }, form.Inputs());
+        Assert.Equal("Scale fabric:/App/Svc to 5 replicas (min 2)", Scale.Describe(Stateful, new Args(form.Inputs())));
     }
 
     [Fact]
     public void Stateless_services_scale_their_instances_and_minus_one_means_every_node()
     {
-        var fields = Views.StatelessScaleFields(2);
-        Assert.Equal("at least 1, or -1 for every node", fields[0].Check("0"));
-        Assert.NotNull(fields[0].Check("-2"));
+        var form = Form(Scale, Stateless);
+        Assert.Equal("2", Assert.Single(form.Fields).Value);
 
-        fields[0].Value = "-1";
-        Assert.Equal("Scale fabric:/App/Svc to every node", _views.ScaleOperation(Service("Stateless"), fields).Title);
-        fields[0].Value = "1";
-        Assert.Equal("Scale fabric:/App/Svc to 1 instance", _views.ScaleOperation(Service("Stateless"), fields).Title);
+        Field(form, "count").Value = "-1";
+        Assert.Equal("Scale fabric:/App/Svc to every node", Scale.Describe(Stateless, new Args(form.Inputs())));
+        Field(form, "count").Value = "1";
+        Assert.Equal("Scale fabric:/App/Svc to 1 instance", Scale.Describe(Stateless, new Args(form.Inputs())));
     }
 
     [Fact]
-    public void Only_user_services_scale()
+    public void Choices_show_their_labels_and_send_their_values()
     {
+        var restart = Catalogue.Find("partition.restart")!;
+        var form = Form(restart, new Args(Targets.Partition(Guid.NewGuid().ToString(), "App~Svc")));
+        var mode = Field(form, "mode");
+
+        Assert.Equal(["All replicas or instances", "Only active secondaries"], mode.Choices);
+        Assert.Equal("All replicas or instances", mode.Value);
+        mode.Value = "Only active secondaries";
+        Assert.Equal("OnlyActiveSecondaries", form.Inputs()["mode"]);
+    }
+
+    [Fact]
+    public void Parameters_get_their_own_section_and_flags_say_true_or_false()
+    {
+        var form = ActionForms.Generic([new("param:Port", "Port", "text", Default: "8080"), new("force", "Force", "flag")]);
+
+        Assert.Equal("Parameters", Field(form, "param:Port").Section);
+        Assert.Equal(FormFieldKind.Flag, Field(form, "force").Kind);
+        Assert.Equal(new Dictionary<string, string> { ["param:Port"] = "8080", ["force"] = "false" }, form.Inputs());
+    }
+
+    [Fact]
+    public async Task Only_user_services_with_known_counts_scale()
+    {
+        var cluster = new FakeCluster()
+            .On("GetServiceDescriptionAsync", StatefulDescription);
+        var host = new FakeHost(cluster.Session());
+        var views = new Views(host.Session, host);
         var app = new ApplicationRow("App", "fabric:/App", "AppType", "1.0", "Ready", HealthState.Ok);
         var system = app with { Id = ClusterQueries.SystemApplicationId, Name = "fabric:/System" };
+        var service = new ServiceRow("App~Svc", "fabric:/App/Svc", "SvcType", "Stateful", "Active", HealthState.Ok);
+        bool Scales(ApplicationRow parent) => views.ServiceActions(parent).Single(a => a.Id == "service.scale").Applies(service);
 
-        Assert.Contains(_views.ServiceActions(app), a => a.Title == "Scale service" && a.Applies(Service("Stateful")));
-        Assert.DoesNotContain(_views.ServiceActions(system), a => a.Title == "Scale service" && a.Applies(Service("Stateful")));
-    }
+        // Offered once the description, read when first asked, says how many replicas it has.
+        for (var i = 0; i < 100 && !Scales(app); i++)
+        {
+            await Task.Delay(10);
+        }
 
-    [Fact]
-    public void Stopping_a_node_asks_for_whole_seconds()
-    {
-        var node = new NodeRow("_Node_1", "host", "NodeType0", "Up", HealthState.Ok, "1", "fd:/1", false, "10.0", null);
-        _views.NodeActions().Single(a => a.Title == "Stop node for a while").Run(node);
-
-        var (_, initial, validate, submit) = Assert.Single(_host.Asks);
-        Assert.Equal("600", initial);
-        Assert.Equal("a whole number of seconds", validate!("ten"));
-        Assert.Equal("a whole number of seconds", validate("0"));
-        Assert.Null(validate("60"));
-
-        submit("60");
-        var operation = Assert.Single(_host.Operations);
-        Assert.Equal("Stop _Node_1 for 60s", operation.Title);
-        Assert.Equal(ActionRisk.Destructive, operation.Risk);
+        Assert.True(Scales(app));
+        Assert.False(Scales(system));
     }
 }
 

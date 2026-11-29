@@ -5,6 +5,7 @@ using Cellar.Terminal;
 using Cellar.Widgets;
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
+using Sfx.Core.Actions;
 using Sfx.Core.Auth;
 using Sfx.Tui;
 using static Sfx.Tui.Styles;
@@ -158,7 +159,7 @@ public class OverviewPageTests
     private readonly FakeHost _host = new();
     private readonly Views _views;
 
-    public OverviewPageTests() => _views = new Views(new ClusterQueries(null!), _host);
+    public OverviewPageTests() => _views = new Views(_host.Session, _host);
 
     private static readonly NodeRow Node1 = new("_Node_1", "10.0.0.4", "FrontEnd", "Up", HealthState.Ok, "0", "fd:/0", true, "10.0", null, "id1");
     private static readonly ApplicationRow Voting = new("Voting", "fabric:/Voting", "VotingType", "1.0.0", "Ready", HealthState.Ok);
@@ -273,19 +274,23 @@ public class OverviewPageTests
         var replica = new ReplicaRow("131", "_Node_2", "Primary", "Ready", HealthState.Ok, "addr");
         var action = _views.ReplicaActions(service, Partition).Single(a => a.Title == "Go to its node");
 
-        Assert.Equal(ActionRisk.None, action.Risk);
-        Assert.Equal("o", Assert.Single(action.Keys!).ToString());
+        // Not a change to the cluster: nothing to confirm.
+        Assert.Null(Catalogue.Find(action.Id));
+        Assert.Equal("o", Assert.Single(action.Keys).ToString());
         Assert.True(action.Applies(replica));
     }
 }
 
-/// <summary>Application types: creating an application of one, and provisioning a package.</summary>
-public class ApplicationTypeFormTests
+/// <summary>Application types: creating an application of one, unprovisioning, and provisioning a package from this machine.</summary>
+public sealed class ApplicationTypeFlowTests : IDisposable
 {
     private readonly FakeHost _host = new();
     private readonly Views _views;
+    private readonly string _package = LocalPackageTests.PackageFolder("VotingType", "2.0.0");
 
-    public ApplicationTypeFormTests() => _views = new Views(new ClusterQueries(null!), _host);
+    public ApplicationTypeFlowTests() => _views = new Views(_host.Session, _host);
+
+    public void Dispose() => Directory.Delete(_package, recursive: true);
 
     private static readonly ApplicationTypeRow VotingType = new(
         "VotingType",
@@ -293,94 +298,84 @@ public class ApplicationTypeFormTests
         "Available",
         new Dictionary<string, string> { ["Web_InstanceCount"] = "-1", ["Port"] = "8080" });
 
-    [Fact]
-    public void The_create_form_names_the_application_after_the_type_and_lists_its_parameters_with_their_defaults()
-    {
-        var fields = Views.CreateApplicationFields(VotingType);
+    private static readonly ActionDef Create = Catalogue.Find("type.create-application")!;
 
-        Assert.Equal(["name", "version", "param:Port", "param:Web_InstanceCount"], fields.Select(f => f.Key));
-        Assert.Equal("fabric:/Voting", fields[0].Value);
-        Assert.True(fields[1].ReadOnly);
-        Assert.Equal("8080", fields[2].Value);
-        Assert.Equal("give it a name", fields[0].Check("fabric:/"));
+    private static Args Type(ApplicationTypeRow type, bool inUse = false) => new(Targets.Type(type, inUse));
+
+    [Fact]
+    public async Task The_create_form_lists_the_type_s_parameters_with_their_defaults_and_can_be_submitted_as_it_is()
+    {
+        var form = await ActionForms.LoadAsync(_host.Session, Create, Type(VotingType), CancellationToken.None);
+
+        Assert.Equal(["name", "param:Port", "param:Web_InstanceCount"], form.Fields.Select(f => f.Key));
+        Assert.Equal("fabric:/", form.Fields[0].Value);
+        Assert.Equal("8080", form.Fields.Single(f => f.Key == "param:Port").Value);
+        Assert.True(form.AllowUnchanged);
     }
 
     [Fact]
-    public void Creating_sends_only_the_parameters_that_were_changed()
+    public void Creating_says_which_parameters_were_changed()
     {
-        var fields = Views.CreateApplicationFields(VotingType);
-        fields[0].Value = "sfx-test-voting";
-        fields[2].Value = "9090";
+        var form = ActionForms.Generic(Create.Inputs!(Type(VotingType)));
+        form.Fields.Single(f => f.Key == "name").Value = "sfx-test-voting";
+        form.Fields.Single(f => f.Key == "param:Port").Value = "9090";
 
-        var operation = _views.CreateApplicationOperation(VotingType, fields);
-
-        Assert.Equal("Create fabric:/sfx-test-voting (VotingType 1.0.0)", operation.Title);
-        Assert.Equal("fabric:/sfx-test-voting", operation.Target);
-        Assert.Equal(ActionRisk.Confirm, operation.Risk);
-        Assert.Null(operation.Warning);
-        Assert.Equal("Port  8080 → 9090", Assert.Single(operation.Details!).PlainText);
-        Assert.NotNull(operation.Track);
+        Assert.Equal("Create fabric:/sfx-test-voting (VotingType 1.0.0), setting Port", Create.Describe(Type(VotingType), new Args(form.Inputs())));
+        Assert.Equal(["Name  fabric:/ → sfx-test-voting", "Port  8080 → 9090"], ActionForms.Changes(form.Fields).Select(c => c.PlainText));
     }
 
     [Fact]
-    public void Types_offer_create_while_available_and_unprovision_with_the_version_to_type()
+    public void Types_offer_create_while_available_and_unprovision_when_unused_with_the_version_to_type()
     {
-        var actions = _views.ApplicationTypeActions();
-        var create = actions.Single(a => a.Title.StartsWith("Create", StringComparison.Ordinal));
-        Assert.True(create.Applies(VotingType));
-        Assert.False(create.Applies(VotingType with { Status = "Provisioning" }));
+        _host.Power = true;
+        var actions = _views.TypeActions();
+        bool Offers(string id, ApplicationTypeUse use) => actions.Single(a => a.Id == id).Applies(use);
 
-        actions.Single(a => a.Title.StartsWith("Unprovision", StringComparison.Ordinal)).Run(VotingType);
-        var operation = Assert.Single(_host.Operations);
-        Assert.Equal("Unprovision VotingType 1.0.0", operation.Title);
-        Assert.Equal(ActionRisk.Destructive, operation.Risk);
-        Assert.Equal("1.0.0", operation.Target);
+        Assert.True(Offers("type.create-application", new(VotingType, 0)));
+        Assert.False(Offers("type.create-application", new(VotingType with { Status = "Provisioning" }, 0)));
+        Assert.False(Offers("type.unprovision", new(VotingType, 2)));
+
+        actions.Single(a => a.Id == "type.unprovision").Run(new(VotingType, 0));
+        var (action, target) = Assert.Single(_host.Acts);
+        Assert.Equal("Unprovision VotingType 1.0.0", action.Describe(target, target));
+        Assert.Equal(Risk.Destructive, action.Risk);
+        Assert.Equal("1.0.0", action.ConfirmText!(target));
     }
 
     [Fact]
-    public void Create_opens_a_form_that_can_be_submitted_as_it_is()
+    public async Task Provisioning_a_local_package_says_where_it_goes_uploads_and_provisions_it()
     {
-        _views.ApplicationTypeActions().Single(a => a.Title.StartsWith("Create", StringComparison.Ordinal)).Run(VotingType);
+        var provisioned = false;
+        var cluster = new FakeCluster()
+            .Paged<ApplicationTypeInfo>("GetApplicationTypeInfoListByNameAsync")
+            .On("GetImageStoreConnectionStringAsync", "fabric:ImageStore")
+            .OnCall("UploadFileAsync")
+            .OnCall("ProvisionApplicationTypeAsync", _ => provisioned = true)
+            .On("GetApplicationTypeInfoListAsync", _ => new PagedData<ApplicationTypeInfo>(
+                new ContinuationToken(""),
+                provisioned ? [new ApplicationTypeInfo("VotingType", "2.0.0", status: ApplicationTypeStatus.Available)] : []));
+        using var tui = new TuiHarness(cluster);
 
-        Assert.Equal("Create an application of VotingType 1.0.0", Assert.Single(_host.Edits).Title);
-        Assert.True(Assert.Single(_host.EditUnchanged));
+        await tui.Ui(() => tui.Shell.Keymap.RunCommand("provision " + _package));
+        var dialog = await tui.Dialog<ConfirmDialog>();
+        Assert.Equal("test: Upload VotingType 2.0.0 to VotingType_2.0.0 and provision it", dialog.Headline);
+        Assert.Equal([$"From  {_package}", "To    image store › VotingType_2.0.0"], dialog.Details.Select(d => d.PlainText));
+        tui.Type("y");
+
+        await tui.Until(() => tui.Log.Length == 2, "the upload to finish");
+        Assert.Equal(4, cluster.CallsTo("UploadFileAsync").Count);
+        Assert.EndsWith("\tdone", tui.Log[1]);
     }
 
     [Fact]
-    public void Provisioning_a_local_package_says_where_it_goes_and_reports_progress()
+    public async Task A_package_that_cannot_be_read_is_reported()
     {
-        var operation = _views.ProvisionLocalOperation("/pkgs/Voting.sfpkg", "VotingType", "2.0.0", "VotingType_2.0.0");
+        using var tui = new TuiHarness(new FakeCluster());
 
-        Assert.Equal("Provision VotingType 2.0.0", operation.Title);
-        Assert.Equal(
-            ["From     /pkgs/Voting.sfpkg", "Type     VotingType", "Version  2.0.0", "To       image store › VotingType_2.0.0"],
-            operation.Details!.Select(d => d.PlainText));
-        Assert.NotNull(operation.Progress);
+        await tui.Ui(() => tui.Shell.Keymap.RunCommand("provision /nowhere/at/all/Voting.sfpkg"));
 
-        Sfx.Tui.OperationState? reported = null;
-        operation.Progress!.Attach(state => reported = state);
-        operation.Progress.Report(0.5, "uploading 1 KB of 2 KB");
-        Assert.Equal(0.5, reported?.Fraction);
-        Assert.Equal("uploading 1 KB of 2 KB", reported?.Detail);
-    }
-
-    [Fact]
-    public void Provision_is_refused_on_a_read_only_context()
-    {
-        _host.ReadOnly = true;
-        _views.ProvisionLocal("/nowhere/Voting.sfpkg");
-
-        Assert.Equal(["this context is read-only"], _host.Warnings);
-        Assert.Empty(_host.Operations);
-    }
-
-    [Fact]
-    public void A_package_that_cannot_be_read_is_reported()
-    {
-        _views.ProvisionLocal("/nowhere/at/all/Voting.sfpkg");
-
-        Assert.Single(_host.Errors);
-        Assert.Empty(_host.Operations);
+        await tui.Message("reading /nowhere/at/all/Voting.sfpkg:");
+        Assert.Empty(tui.Log);
     }
 }
 
@@ -390,201 +385,162 @@ public class ApplicationUpgradeFormTests
     private readonly FakeHost _host = new();
     private readonly Views _views;
 
-    public ApplicationUpgradeFormTests() => _views = new Views(new ClusterQueries(null!), _host);
+    public ApplicationUpgradeFormTests() => _views = new Views(_host.Session, _host);
 
     private static readonly ApplicationRow App = new("Voting", "fabric:/Voting", "VotingType", "1.0.0", "Ready", HealthState.Ok);
 
-    private static Views.UpgradeFormState State(params ApplicationTypeRow[] versions) => new()
-    {
-        App = App,
-        Versions = versions,
-        Current = new Dictionary<string, string> { ["A"] = "x" },
-    };
+    private static readonly Args Target = new(Targets.Application(App, null));
+
+    private static readonly ActionDef Upgrade = Catalogue.Find("application.upgrade")!;
 
     private static readonly ApplicationTypeRow V1 = new("VotingType", "1.0.0", "Available", new Dictionary<string, string> { ["A"] = "1", ["B"] = "2" });
     private static readonly ApplicationTypeRow V2 = new("VotingType", "2.0.0", "Available", new Dictionary<string, string> { ["B"] = "2", ["C"] = "3" });
     private static readonly ApplicationTypeRow V10 = new("VotingType", "10.0.0", "Available", new Dictionary<string, string> { ["B"] = "2" });
 
-    private static FormField Field(IReadOnlyList<FormField> fields, string key) => fields.Single(f => f.Key == key);
+    private static ActionForm Form(params ApplicationTypeRow[] versions) =>
+        ActionForms.ApplicationUpgrade(Target, versions, new Dictionary<string, string> { ["A"] = "x" });
+
+    private static FormField Field(ActionForm form, string key) => form.Fields.Single(f => f.Key == key);
+
+    private static string Describe(ActionForm form) => Upgrade.Describe(Target, new Args(form.Inputs()));
 
     [Fact]
-    public void Editing_keeps_the_version_and_upgrading_picks_the_newest_other_one()
+    public void The_form_starts_at_today_s_version_and_lists_every_parameter_of_any_version()
     {
-        var edit = Views.UpgradeFields(State(V1, V2, V10), otherVersion: false);
-        Assert.Equal("1.0.0", Field(edit, "version").Value);
-        Assert.Equal(["1.0.0", "2.0.0", "10.0.0"], Field(edit, "version").Choices);
-        Assert.Equal(UpgradePlan.MonitoredRollback.Title, Field(edit, "plan").Value);
-        Assert.Equal(["param:A", "param:B", "param:C"], edit.Where(f => f.Key.StartsWith("param:", StringComparison.Ordinal)).Select(f => f.Key));
-        Assert.Equal("x", Field(edit, "param:A").Value);
-        Assert.Equal("default 1", Field(edit, "param:A").Note);
-        Assert.Equal("in 2.0.0", Field(edit, "param:C").Note);
-        Assert.Contains(edit, f => f.Key == "policy:healthCheckWait");
+        var form = Form(V1, V2, V10);
 
-        Assert.Equal("10.0.0", Field(Views.UpgradeFields(State(V1, V2, V10), otherVersion: true), "version").Value);
-    }
-
-    [Fact]
-    public void Upgrading_with_no_other_version_provisioned_is_refused()
-    {
-        var refused = Assert.Throws<SfxException>(() => Views.UpgradeFields(State(V1), otherVersion: true));
-        Assert.Contains(":provision", refused.Message);
-    }
-
-    [Fact]
-    public void Nothing_changed_is_refused()
-    {
-        var fields = Views.UpgradeFields(State(V1, V2), otherVersion: false);
-
-        Assert.Contains("nothing to change", Assert.Throws<SfxException>(() => _views.UpgradeOperation(State(V1, V2), fields)).Message);
+        Assert.Equal("1.0.0", Field(form, "version").Value);
+        Assert.Equal(["1.0.0", "2.0.0", "10.0.0"], Field(form, "version").Choices);
+        Assert.Equal(UpgradePlan.MonitoredRollback.Title, Field(form, "mode").Value);
+        Assert.Equal(["param:A", "param:B", "param:C"], form.Fields.Where(f => f.Key.StartsWith("param:", StringComparison.Ordinal)).Select(f => f.Key));
+        Assert.Equal("x", Field(form, "param:A").Value);
+        Assert.Equal("default 1", Field(form, "param:A").Note);
+        Assert.Equal("in 2.0.0", Field(form, "param:C").Note);
+        Assert.Contains(form.Fields, f => f.Key == "policy.healthCheckWait");
+        Assert.False(form.AllowUnchanged);
     }
 
     [Fact]
     public void A_parameter_change_is_an_upgrade_to_the_same_version_that_sets_and_resets()
     {
-        var state = State(V1, V2);
-        var fields = Views.UpgradeFields(state, otherVersion: false);
-        Field(fields, "param:A").Value = "";
-        Field(fields, "param:B").Value = "5";
+        var form = Form(V1, V2);
+        Field(form, "param:A").Value = "";
+        Field(form, "param:B").Value = "5";
 
-        var operation = _views.UpgradeOperation(state, fields);
-
-        Assert.Equal("Upgrade fabric:/Voting to 1.0.0 (monitored, roll back on failure), setting B, resetting A", operation.Title);
-        Assert.Equal("fabric:/Voting", operation.Target);
-        Assert.Contains("same version", operation.Warning);
-        Assert.Equal(TimeSpan.FromHours(2), operation.TrackFor);
+        Assert.Equal("Upgrade fabric:/Voting to 1.0.0 (monitored, roll back on failure), setting B, resetting A", Describe(form));
     }
 
     [Fact]
-    public void Parameters_the_new_version_does_not_define_are_said_to_be_dropped()
+    public void Another_version_and_plan_are_sent_by_their_ids()
     {
-        var state = State(V1, V2);
-        var fields = Views.UpgradeFields(state, otherVersion: true);
-        Field(fields, "plan").Value = UpgradePlan.UnmonitoredManual.Title;
+        var form = Form(V1, V2);
+        Field(form, "version").Value = "2.0.0";
+        Field(form, "mode").Value = UpgradePlan.UnmonitoredManual.Title;
 
-        var operation = _views.UpgradeOperation(state, fields);
-
-        Assert.Equal("Upgrade fabric:/Voting to 2.0.0 (unmonitored, manual)", operation.Title);
-        Assert.Contains(operation.Details!, d => d.PlainText == "dropped, 2.0.0 doesn't define them: A");
+        Assert.Equal(UpgradePlan.UnmonitoredManual.Id, form.Inputs()["mode"]);
+        Assert.Equal("Upgrade fabric:/Voting to 2.0.0 (unmonitored, manual)", Describe(form));
     }
 
     [Fact]
-    public void A_parameter_the_target_version_lacks_is_refused()
+    public void Policies_take_durations_in_seconds_and_a_bad_one_is_refused()
     {
-        var state = State(V1, V2);
-        var fields = Views.UpgradeFields(state, otherVersion: true);
-        Field(fields, "param:A").Value = "y";
+        var form = Form(V1, V2);
+        Field(form, "policy.healthCheckWait").Value = "5m";
+        Field(form, "policy.forceRestart").Value = "true";
+        Field(form, "policy.maxPercentUnhealthyServices").Value = "20";
 
-        Assert.Throws<SfxException>(() => _views.UpgradeOperation(state, fields));
+        var inputs = form.Inputs();
+        Assert.Equal("300", inputs["policy.healthCheckWait"]);
+        Assert.Equal("true", inputs["policy.forceRestart"]);
+        Assert.Equal("20", inputs["policy.maxPercentUnhealthyServices"]);
+        Assert.DoesNotContain("policy.considerWarningAsError", inputs.Keys);
+        Assert.EndsWith(", custom policy", Describe(form));
+
+        Field(form, "policy.upgradeTimeout").Value = "soon";
+        Assert.Contains("duration", Assert.Throws<SfxException>(form.Inputs).Message);
+        Assert.DoesNotContain(ActionForms.ClusterUpgrade(Options).Fields, f => f.Key == "policy.maxPercentUnhealthyServices");
     }
 
-    [Fact]
-    public void Policies_take_durations_and_are_refused_where_they_do_not_apply()
-    {
-        IReadOnlyList<FormField> Policy(bool cluster, params (string Key, string Value)[] values)
-        {
-            var fields = Views.PolicyFields(cluster).ToList();
-            foreach (var (key, value) in values)
-            {
-                fields.Single(f => f.Key == "policy:" + key).Value = value;
-            }
-            return fields;
-        }
-
-        Assert.Null(Views.ParsePolicy(Policy(false), UpgradePlan.MonitoredRollback, cluster: false));
-
-        var policy = Views.ParsePolicy(
-            Policy(false, ("healthCheckWait", "5m"), ("forceRestart", "true"), ("maxPercentUnhealthyServices", "20")),
-            UpgradePlan.MonitoredRollback,
-            cluster: false);
-        Assert.Equal(TimeSpan.FromMinutes(5), policy?.HealthCheckWait);
-        Assert.True(policy?.ForceRestart);
-        Assert.Equal(20, policy?.MaxPercentUnhealthyServices);
-
-        Assert.Contains("monitored", Assert.Throws<SfxException>(() =>
-            Views.ParsePolicy(Policy(false, ("healthCheckWait", "5m")), UpgradePlan.UnmonitoredAuto, cluster: false)).Message);
-        Assert.Contains("duration", Assert.Throws<SfxException>(() =>
-            Views.ParsePolicy(Policy(false, ("upgradeTimeout", "soon")), UpgradePlan.MonitoredRollback, cluster: false)).Message);
-        Assert.Equal(
-            10,
-            Views.ParsePolicy(Policy(true, ("maxPercentUnhealthyNodes", "10")), UpgradePlan.MonitoredRollback, cluster: true)?.MaxPercentUnhealthyNodes);
-        Assert.DoesNotContain(Views.PolicyFields(cluster: true), f => f.Key == "policy:maxPercentUnhealthyServices");
-    }
+    private static readonly ClusterUpgradeOptions Options = new("10.0", "1", ["10.1", "10.0"], ["2", "1"], false, null);
 
     [Fact]
-    public void While_upgrading_u_steers_the_upgrade_and_otherwise_starts_one()
+    public void A_cluster_upgrade_offers_the_other_provisioned_versions_or_keeping_today_s()
     {
-        var actions = _views.ApplicationActions();
-        string[] Titles(ApplicationRow app) => actions.Where(a => a.Applies(app) && a.Keys?.Any(k => k.ToString() == "u") == true).Select(a => a.Title).ToArray();
+        var form = ActionForms.ClusterUpgrade(Options);
 
-        Assert.Equal(["Upgrade to another version"], Titles(App));
-        Assert.Equal(["Steer the running upgrade"], Titles(App with { Status = "Upgrading" }));
-        Assert.DoesNotContain(actions, a => a.Applies(App with { Id = ClusterQueries.SystemApplicationId }) && a.Title == "Edit parameters, or upgrade");
+        Assert.Equal(["keep", "10.1"], Field(form, "codeVersion").Choices);
+        Assert.Equal(["keep", "2"], Field(form, "configVersion").Choices);
+        Assert.Equal("now 10.0", Field(form, "codeVersion").Note);
+        Assert.Contains(form.Fields, f => f.Key == "policy.maxPercentUnhealthyNodes");
+
+        Field(form, "codeVersion").Value = "10.1";
+        Assert.Equal(new Dictionary<string, string> { ["codeVersion"] = "10.1", ["mode"] = UpgradePlan.MonitoredRollback.Id }, form.Inputs());
+        Assert.Throws<SfxException>(() => ActionForms.ClusterUpgrade(Options with { CodeVersions = ["10.0"], ConfigVersions = ["1"] }));
     }
 
     [Theory]
-    [InlineData("Ready", "Upgrade to another version")]
-    [InlineData("Upgrading", "Steer the running upgrade")]
-    public async Task The_u_key_finds_the_action_that_fits_the_row(string status, string title)
+    [InlineData('e')]
+    [InlineData('u')]
+    public async Task E_and_u_edit_or_upgrade_an_application(char key)
     {
-        var page = new ResourceView<ApplicationRow>(
-            "applications",
-            "apps",
-            _ => Task.FromResult<IReadOnlyList<ApplicationRow>>([App with { Status = status }]),
-            a => a.Id)
-            .Acting(_views.ApplicationActions(), _host)
+        var page = new ResourceView<ApplicationRow>("applications", "apps", _ => Task.FromResult<IReadOnlyList<ApplicationRow>>([App]), a => a.Id)
+            .Acting(_views.ApplicationActions())
             .Column("NAME", Constraint.Fill(1), a => Plain(a.Name), a => a.Name);
         (await page.LoadAsync(CancellationToken.None))();
         page.Widget.Render(new Cellar.Rendering.Surface(60, 10), new Rect(0, 0, 60, 10));
         var keymap = new Keymap();
         keymap.AddScope("page", () => page.Actions);
 
-        Assert.Equal(title, keymap.Find(new KeyEvent(Key.Char, new Rune('u'), KeyModifiers.None))?.Title);
-        Assert.Equal(status == "Ready" ? "Edit parameters, or upgrade" : null, keymap.Find(new KeyEvent(Key.Char, new Rune('e'), KeyModifiers.None))?.Title);
+        Assert.Equal("application.upgrade", keymap.Find(new KeyEvent(Key.Char, new Rune(key), KeyModifiers.None))?.Id);
     }
 
     [Fact]
-    public void Ctrl_n_creates_an_application_or_a_service_unless_read_only()
+    public async Task Ctrl_n_creates_an_application_or_a_service_unless_read_only()
     {
+        var cluster = new FakeCluster()
+            .On("GetServiceTypeInfoListAsync", new[] { new ServiceTypeInfo(new StatelessServiceTypeDescription(false, "WebType"), "WebPkg", "1.0.0") });
+        var host = new FakeHost(cluster.Session());
+        var views = new Views(host.Session, host);
         var ctrlN = new KeyEvent(Key.Char, new Rune('n'), KeyModifiers.Control);
-        Keymap Of(IResourceView page)
+        static Keymap Of(IResourceView page)
         {
             var keymap = new Keymap();
             keymap.AddScope("page", () => page.Actions);
             return keymap;
         }
 
-        Assert.Equal("page.create-application", Of(_views.Applications()).Find(ctrlN)?.Id);
-        Assert.Equal("page.create-service", Of(_views.Services(App)).Find(ctrlN)?.Id);
-        Assert.Null(Of(_views.Services(App with { Id = ClusterQueries.SystemApplicationId })).Find(ctrlN));
+        Assert.Equal("page.create-application", Of(views.Applications()).Find(ctrlN)?.Id);
+        // Offered once the version's service types, read when first asked, are known.
+        for (var i = 0; i < 100 && Of(views.Services(App)).Find(ctrlN) is null; i++)
+        {
+            await Task.Delay(10);
+        }
+        Assert.Equal("page.create-service", Of(views.Services(App)).Find(ctrlN)?.Id);
+        Assert.Null(Of(views.Services(App with { Id = ClusterQueries.SystemApplicationId })).Find(ctrlN));
 
-        _host.ReadOnly = true;
-        Assert.Null(Of(_views.Applications()).Find(ctrlN));
-        Assert.Null(Of(_views.Services(App)).Find(ctrlN));
+        var readOnly = new FakeHost(readOnly: true);
+        var readOnlyViews = new Views(readOnly.Session, readOnly);
+        Assert.Null(Of(readOnlyViews.Applications()).Find(ctrlN));
+        Assert.Null(Of(readOnlyViews.Services(App)).Find(ctrlN));
     }
 
-    [Fact]
-    public void Rolling_back_asks_to_confirm_and_follows_the_upgrade_back()
-    {
-        _views.ApplicationActions().Single(a => a.Title == "Roll back the running upgrade").Run(App with { Status = "Upgrading" });
-
-        var operation = Assert.Single(_host.Operations);
-        Assert.Equal("Roll back the upgrade of fabric:/Voting", operation.Title);
-        Assert.NotNull(operation.Track);
-    }
+    private static UpgradeRow Upgrading(string state) =>
+        new("fabric:/Voting", "application", "Voting", "1.0.0", new(state, "Monitored", "2.0.0", "UD1", "t1", null, "None", "", "", [], "", [], []));
 
     [Fact]
-    public void Steering_offers_resume_change_and_roll_back()
+    public void A_running_upgrade_is_resumed_steered_or_rolled_back_from_the_upgrades_page()
     {
-        _views.ApplicationActions().Single(a => a.Title == "Steer the running upgrade").Run(App with { Status = "Upgrading" });
+        var actions = _views.UpgradeActions();
+        List<string> Offered(UpgradeRow row) => actions.Where(a => a.Applies(row)).Select(a => a.Id).ToList();
 
-        var (title, choices) = Assert.Single(_host.Picks);
-        Assert.Equal("fabric:/Voting is upgrading", title);
-        Assert.Equal(["Resume into the next domain", "Change how it proceeds", "Roll back"], choices.Select(c => c.Title));
+        Assert.Equal(["upgrade.resume", "upgrade.rollback", "upgrade.change-plan"], Offered(Upgrading("RollingForwardPending")));
+        Assert.Equal(["upgrade.rollback", "upgrade.change-plan"], Offered(Upgrading("RollingForwardInProgress")));
+        Assert.Empty(Offered(Upgrading("RollingForwardCompleted")));
 
-        choices[1].Pick();
-        Assert.Equal(UpgradePlan.All.Select(p => p.Title), _host.Picks[1].Choices.Select(c => c.Title));
-        _host.Picks[1].Choices[2].Pick();
-        Assert.Equal("Continue the upgrade of fabric:/Voting: unmonitored, automatic", Assert.Single(_host.Operations).Title);
+        actions.Single(a => a.Id == "upgrade.rollback").Run(Upgrading("RollingForwardInProgress"));
+        var (action, target) = Assert.Single(_host.Acts);
+        Assert.Equal("Roll back the upgrade of fabric:/Voting", action.Describe(target, target));
+        Assert.NotNull(action.Follow);
     }
 }
 
@@ -594,68 +550,31 @@ public class ServiceFormTests
     private readonly FakeHost _host = new();
     private readonly Views _views;
 
-    public ServiceFormTests() => _views = new Views(new ClusterQueries(null!), _host);
+    public ServiceFormTests() => _views = new Views(_host.Session, _host);
 
     private static readonly ApplicationRow App = new("Voting", "fabric:/Voting", "VotingType", "1.0.0", "Ready", HealthState.Ok);
 
-    private static readonly IReadOnlyList<ServiceTypeRow> Types =
-    [
-        new("VotingDataType", true, "VotingData", "1.0.0"),
-        new("VotingWebType", false, "VotingWeb", "1.0.0"),
-    ];
+    private static readonly Args Target = new(Targets.Application(
+        App,
+        [new("VotingDataType", true, "VotingData", "1.0.0"), new("VotingWebType", false, "VotingWeb", "1.0.0")]));
+
+    private static readonly ActionDef CreateService = Catalogue.Find("application.create-service")!;
 
     private static FormField Field(IReadOnlyList<FormField> fields, string key) => fields.Single(f => f.Key == key);
 
     [Fact]
-    public void The_create_form_starts_from_the_first_type_and_checks_the_kind_against_the_type()
+    public void The_create_form_starts_from_the_first_type_and_names_it_under_the_application()
     {
-        var fields = Views.CreateServiceFields(Types);
+        var form = ActionForms.Generic(CreateService.Inputs!(Target));
 
-        Assert.Equal("VotingData", Field(fields, "name").Value);
-        Assert.Equal("Stateful", Field(fields, "kind").Value);
-        Assert.Equal("3", Field(fields, "count").Value);
+        Assert.Equal("fabric:/Voting/", Field(form.Fields, "name").Value);
+        Assert.Equal(["VotingDataType", "VotingWebType"], Field(form.Fields, "type").Choices);
+        Assert.Equal("Stateful", Field(form.Fields, "kind").Value);
+        Assert.Equal("3", Field(form.Fields, "count").Value);
 
-        Field(fields, "type").Value = "VotingWebType";
-        Assert.Equal("VotingWebType is a stateless service type", Field(fields, "kind").Check("Stateful"));
-        Assert.Null(Field(fields, "kind").Check("Stateless"));
+        Field(form.Fields, "name").Value = "fabric:/Voting/sfx-test-data";
+        Assert.Equal("fabric:/Voting/sfx-test-data", CreateService.Describe(Target, new Args(form.Inputs())).Split(' ')[1]);
     }
-
-    [Fact]
-    public void A_service_is_created_under_its_application_and_described_in_the_review()
-    {
-        var fields = Views.CreateServiceFields(Types);
-        Field(fields, "name").Value = "sfx-test-data";
-        Field(fields, "partitions").Value = "4";
-
-        var operation = _views.CreateServiceOperation(App, Types, fields);
-
-        Assert.Equal("Create fabric:/Voting/sfx-test-data", operation.Title);
-        Assert.Equal(
-            ["Type        VotingDataType (stateful)", "Size        3 replicas (min 2), persisted", "Partitions  4 (Int64 ranges)"],
-            operation.Details!.Select(d => d.PlainText));
-        Assert.NotNull(operation.Track);
-    }
-
-    [Fact]
-    public void Stateless_services_need_an_instance_or_every_node()
-    {
-        var fields = Views.CreateServiceFields(Types);
-        Field(fields, "type").Value = "VotingWebType";
-        Field(fields, "kind").Value = "Stateless";
-        Field(fields, "count").Value = "0";
-
-        Assert.Throws<SfxException>(() => _views.CreateServiceOperation(App, Types, fields));
-
-        Field(fields, "count").Value = "-1";
-        Assert.Contains("Size        an instance on every node", _views.CreateServiceOperation(App, Types, fields).Details!.Select(d => d.PlainText));
-    }
-
-    [Theory]
-    [InlineData("Web", "fabric:/Voting/Web")]
-    [InlineData("/Web/", "fabric:/Voting/Web")]
-    [InlineData("fabric:/Other/Web", "fabric:/Other/Web")]
-    public void Service_names_go_under_the_application_unless_given_in_full(string name, string full) =>
-        Assert.Equal(full, Views.ServiceName(App.Name, name));
 
     private static readonly ServiceSettingSet Stateful = new(
         true,
@@ -671,7 +590,7 @@ public class ServiceFormTests
     [Fact]
     public void Every_setting_is_a_field_checked_as_the_cluster_would()
     {
-        var fields = Views.SettingFields(Stateful);
+        var fields = ActionForms.SettingFields(Stateful);
 
         Assert.Equal(["count", "min-replicas", "quorum-loss-wait", "move-cost"], fields.Select(f => f.Key));
         Assert.Equal(FormFieldKind.Choice, Field(fields, "move-cost").Kind);
@@ -682,18 +601,15 @@ public class ServiceFormTests
     }
 
     [Fact]
-    public void Settings_change_in_one_update_and_unchanged_is_refused()
+    public void Settings_send_only_what_changed_and_unchanged_is_refused()
     {
-        var fields = Views.SettingFields(Stateful);
-        Assert.Throws<SfxException>(() => _views.SettingsOperation(Data, Stateful, fields));
+        var form = ActionForms.Settings(Stateful);
+        Assert.False(form.AllowUnchanged);
 
-        Field(fields, "count").Value = "5";
-        Field(fields, "quorum-loss-wait").Value = "5m";
-        var operation = _views.SettingsOperation(Data, Stateful, fields);
+        Field(form.Fields, "count").Value = "5";
+        Field(form.Fields, "quorum-loss-wait").Value = "5m";
 
-        Assert.Equal("Change Target replicas to 5 and Quorum loss wait to 300s on fabric:/Voting/Data", operation.Title);
-        Assert.Contains("added or dropped", operation.Warning);
-        Assert.Equal(2, operation.Details!.Count);
+        Assert.Equal(new Dictionary<string, string> { ["count"] = "5", ["quorum-loss-wait"] = "5m" }, form.Inputs());
     }
 
     [Fact]
@@ -701,106 +617,15 @@ public class ServiceFormTests
     {
         var system = App with { Id = ClusterQueries.SystemApplicationId, Name = "fabric:/System" };
 
-        Assert.Contains(_views.ServiceActions(App), a => a.Title == "Edit settings" && a.Applies(Data));
-        Assert.DoesNotContain(_views.ServiceActions(system), a => a.Title == "Edit settings" && a.Applies(Data));
+        Assert.Contains(_views.ServiceActions(App), a => a.Id == "service.edit" && a.Applies(Data));
+        Assert.DoesNotContain(_views.ServiceActions(system), a => a.Id == "service.edit" && a.Applies(Data));
+        Assert.True(_host.Offers(CreateService, Target));
+        Assert.False(_host.Offers(CreateService, new Args(Targets.Application(system, null))));
     }
 }
 
-/// <summary>Cluster upgrades start from provisioned versions and are destructive to confirm.</summary>
-public class ClusterUpgradeFormTests
+public class ImageStorePageTests
 {
-    private readonly FakeHost _host = new();
-    private readonly Views _views;
-
-    public ClusterUpgradeFormTests() => _views = new Views(new ClusterQueries(null!), _host);
-
-    private static readonly ClusterUpgradeOptions Options = new("10.0", "1", ["10.1", "10.0"], ["2", "1"], false, null);
-
-    [Fact]
-    public void The_form_offers_the_other_provisioned_versions_or_keeping_today_s()
-    {
-        var fields = Views.ClusterUpgradeFields(Options);
-
-        Assert.Equal(["keep", "10.1"], fields.Single(f => f.Key == "code").Choices);
-        Assert.Equal(["keep", "2"], fields.Single(f => f.Key == "config").Choices);
-        Assert.Equal("now 10.0", fields.Single(f => f.Key == "code").Note);
-        Assert.Contains(fields, f => f.Key == "policy:maxPercentUnhealthyNodes");
-    }
-
-    [Fact]
-    public void Keeping_both_is_refused_and_an_upgrade_asks_for_the_context_name()
-    {
-        var fields = Views.ClusterUpgradeFields(Options);
-        var start = new Views.ClusterUpgradeStart(Options, null);
-        Assert.Throws<SfxException>(() => _views.ClusterUpgradeOperation("dev", start, fields));
-
-        fields.Single(f => f.Key == "code").Value = "10.1";
-        var operation = _views.ClusterUpgradeOperation("dev", start, fields);
-
-        Assert.Equal("Upgrade the cluster to code 10.1 (monitored, roll back on failure)", operation.Title);
-        Assert.Equal(ActionRisk.Destructive, operation.Risk);
-        Assert.Equal("dev", operation.Target);
-        Assert.Equal(TimeSpan.FromHours(4), operation.TrackFor);
-    }
-}
-
-/// <summary>Following provisions and upgrades until the cluster says they're done.</summary>
-public class LifecycleTrackingTests
-{
-    private static ApplicationTypeRow Type(string version, string status, string details = "") =>
-        new("VotingType", version, status, new Dictionary<string, string>(), details);
-
-    [Fact]
-    public void A_provisioned_type_settles_once_available()
-    {
-        Assert.Equal(
-            "waiting for the type to show up",
-            Tracking.TypeProvisioned("VotingType", "2.0.0", new HashSet<string>(), [Type("1.0.0", "Available")]).Detail);
-        Assert.Equal(
-            "VotingType 2.0.0 is provisioning",
-            Tracking.TypeProvisioned("VotingType", "2.0.0", new HashSet<string>(), [Type("2.0.0", "Provisioning")]).Detail);
-        Assert.True(Tracking.TypeProvisioned("VotingType", "2.0.0", new HashSet<string>(), [Type("2.0.0", "Available")]).Done);
-
-        var failed = Tracking.TypeProvisioned("VotingType", "2.0.0", new HashSet<string>(), [Type("2.0.0", "Failed", "bad manifest")]);
-        Assert.True(failed.Failed);
-        Assert.Equal("VotingType 2.0.0 failed to provision: bad manifest", failed.Detail);
-    }
-
-    [Fact]
-    public void A_package_provisioned_from_the_store_is_the_type_that_is_new()
-    {
-        var before = new HashSet<string> { "VotingType 1.0.0" };
-
-        Assert.False(Tracking.TypeProvisioned(null, null, before, [Type("1.0.0", "Available")]).Done);
-        Assert.Equal(
-            "VotingType 3.0.0 is available",
-            Tracking.TypeProvisioned(null, null, before, [Type("1.0.0", "Available"), Type("3.0.0", "Available")]).Detail);
-    }
-
-    private static UpgradeReport Report(string state, string target, string started = "t1", params (string Name, string State)[] domains) =>
-        new(state, "Monitored", target, "", started, null, "None", "", "", domains.Select(d => new UpgradeDomainRow(d.Name, d.State)).ToList(), "", [], []);
-
-    [Fact]
-    public void An_upgrade_waits_for_its_target_then_counts_domains()
-    {
-        Assert.Equal("waiting for the upgrade to start", Tracking.Upgrade(Report("RollingForwardCompleted", "1.0.0"), "2.0.0").Detail);
-        Assert.Equal("waiting for the upgrade to start", Tracking.Upgrade(Report("RollingForwardCompleted", "1.0.0", "t0"), "1.0.0", "t0").Detail);
-
-        var running = Tracking.Upgrade(Report("RollingForwardInProgress", "2.0.0", "t1", ("UD0", "Completed"), ("UD1", "InProgress")), "2.0.0", "t0");
-        Assert.False(running.Done);
-        Assert.Equal("1 of 2 domains", running.Detail);
-        Assert.Equal(0.5, running.Fraction);
-
-        Assert.True(Tracking.Upgrade(Report("RollingForwardCompleted", "2.0.0"), "2.0.0").Done);
-        var rolledBack = Tracking.Upgrade(Report("RollingBackCompleted", "2.0.0"), "2.0.0");
-        Assert.True(rolledBack.Failed);
-        Assert.Equal("rolled back", rolledBack.Detail);
-    }
-
-    [Fact]
-    public void Created_things_settle_once_listed() =>
-        Assert.Equal((false, true), (Tracking.Created(false).Done, Tracking.Created(true).Done));
-
     [Theory]
     [InlineData(null, "")]
     [InlineData(512L, "512 B")]

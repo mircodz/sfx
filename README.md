@@ -135,7 +135,8 @@ Besides nodes and applications, `:` opens views across the whole cluster:
 | `:error` | the last error in full, like `!` |
 
 Actions on the selected entity use the same key everywhere: `ctrl+r` restart, `ctrl+k` remove, `ctrl+d` delete
-(or unprovision a type), `m` move, `x` deactivate, `a` activate, `s` scale, `ctrl+n` create, `e` edit, `u` upgrade
-(or steer the running upgrade), `o` go to a replica's node, `p` provision a package in the image store. Every change
-asks for confirmation and is appended to `~/.sfx/actions.log`. Changes that take a while (restarts, moves, scaling,
-deactivations, deletes, provisioning, creating, upgrades) show in the footer until the cluster has caught up.
+(or unprovision a type), `m` move, `x` deactivate, `a` activate, `s` scale, `ctrl+n` create, `e` edit, `u` upgrade,
+`o` go to a replica's node, `p` provision a package in the image store. A running upgrade is steered from `:upgrades`
+(`:resume`, `:rollback`, `:upgrade-mode`). The terminal offers the same actions as `sfx ui`. Every change asks for
+confirmation and is appended to `~/.sfx/actions.log` with its outcome. Changes that take a while (restarts, moves,
+scaling, deactivations, deletes, provisioning, creating, upgrades) show in the footer until the cluster has caught up.

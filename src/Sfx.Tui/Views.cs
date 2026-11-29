@@ -3,6 +3,7 @@ using Cellar.Text;
 using Cellar.Theming;
 using Cellar.Widgets;
 using Sfx.Core;
+using Sfx.Core.Actions;
 using static Sfx.Tui.Styles;
 
 namespace Sfx.Tui;
@@ -11,16 +12,14 @@ namespace Sfx.Tui;
 /// The pages of sfx. Every table follows the same rules: Enter (or a second click) drills into a row, <c>d</c>
 /// describes it, and the row's actions are those of its entity, also offered on its describe page.
 /// </summary>
-public sealed partial class Views(ClusterQueries queries, IActionHost host)
+public sealed partial class Views(ActionSession session, IActionHost host)
 {
-    private readonly ClusterInspector _inspect = new(queries.Client);
-    private readonly ClusterOperations _ops = new(queries.Client);
-    private readonly DeployedQueries _deployed = new(queries.Client);
+    private readonly DeployedQueries _deployed = new(session.Queries.Client);
 
     public IResourceView Nodes() =>
-        new ResourceView<NodeRow>("nodes", "nodes", queries.GetNodesAsync, n => n.Name) { OnOpen = DeployedApplications, Empty = "no nodes" }
+        new ResourceView<NodeRow>("nodes", "nodes", session.Queries.GetNodesAsync, n => n.Name) { OnOpen = DeployedApplications, Empty = "no nodes" }
             .Describing(DescribeNode)
-            .Acting(NodeActions(), host)
+            .Acting(NodeActions())
             .Column("NAME", Constraint.Fill(2), n => Plain(n.Name), n => n.Name)
             .Column("STATUS", Constraint.Length(9), n => Status(n.Status), n => n.Status)
             .Column("HEALTH", Constraint.Length(7), n => Health(n.Health), n => n.Health)
@@ -33,10 +32,10 @@ public sealed partial class Views(ClusterQueries queries, IActionHost host)
             .Column("UPTIME", Constraint.Length(7), n => Plain(Duration(n.Uptime)), n => n.Uptime, Justify.Right);
 
     public IResourceView Applications() =>
-        new ResourceView<ApplicationRow>("applications", "apps", queries.GetApplicationsAsync, a => a.Id) { OnOpen = Services, Empty = "no applications" }
+        new ResourceView<ApplicationRow>("applications", "apps", ApplicationsAsync, a => a.Id) { OnOpen = Services, Empty = "no applications" }
             .HighlightingChanges()
             .Describing(DescribeApplication)
-            .Acting(ApplicationActions(), host)
+            .Acting(ApplicationActions())
             .Offering(ApplicationPageActions())
             .Column("NAME", Constraint.Fill(2), a => Plain(a.Name), a => a.Name)
             .Column("TYPE", Constraint.Fill(1), a => Plain(a.TypeName), a => a.TypeName)
@@ -45,10 +44,10 @@ public sealed partial class Views(ClusterQueries queries, IActionHost host)
             .Column("HEALTH", Constraint.Length(8), a => Health(a.Health), a => a.Health);
 
     public IResourceView Services(ApplicationRow app) =>
-        new ResourceView<ServiceRow>("services", app.Name, ct => queries.GetServicesAsync(app.Id, ct), s => s.Id) { OnOpen = Partitions, Empty = "no services" }
+        new ResourceView<ServiceRow>("services", app.Name, ct => ServicesAsync(app, ct), s => s.Id) { OnOpen = Partitions, Empty = "no services" }
             .HighlightingChanges()
             .Describing(service => DescribeService(app, service))
-            .Acting(ServiceActions(app), host)
+            .Acting(ServiceActions(app))
             .Offering(ServicePageActions(app))
             .Column("NAME", Constraint.Fill(2), s => Plain(s.Name), s => s.Name)
             .Column("TYPE", Constraint.Fill(1), s => Plain(s.TypeName), s => s.TypeName)
@@ -57,14 +56,14 @@ public sealed partial class Views(ClusterQueries queries, IActionHost host)
             .Column("HEALTH", Constraint.Length(8), s => Health(s.Health), s => s.Health);
 
     public IResourceView Partitions(ServiceRow service) =>
-        new ResourceView<PartitionRow>("partitions", service.Name, ct => queries.GetPartitionsAsync(service.Id, ct), p => p.Id.ToString())
+        new ResourceView<PartitionRow>("partitions", service.Name, ct => session.Queries.GetPartitionsAsync(service.Id, ct), p => p.Id.ToString())
             {
                 OnOpen = partition => Replicas(service, partition),
                 Empty = "no partitions",
             }
             .HighlightingChanges()
             .Describing(partition => DescribePartition(service, partition))
-            .Acting(PartitionActions(service), host)
+            .Acting(PartitionActions(service))
             .Column("ID", Constraint.Length(36), p => Plain(p.Id.ToString()), p => p.Id.ToString())
             .Column("KIND", Constraint.Length(10), p => Plain(p.Kind), p => p.Kind)
             .Column("PARTITIONING", Constraint.Length(13), p => Plain(p.PartitionKind), p => p.PartitionKind)
@@ -73,10 +72,14 @@ public sealed partial class Views(ClusterQueries queries, IActionHost host)
             .Column("HEALTH", Constraint.Length(8), p => Health(p.Health), p => p.Health);
 
     public IResourceView Replicas(ServiceRow service, PartitionRow partition) =>
-        new ResourceView<ReplicaRow>("replicas", partition.Id.ToString(), ct => queries.GetReplicasAsync(partition.Id, ct), r => r.Id) { Empty = "no replicas" }
+        new ResourceView<ReplicaRow>(
+                "replicas",
+                partition.Id.ToString(),
+                ct => session.Queries.GetReplicasAsync(partition.Id, ct),
+                r => r.Id) { Empty = "no replicas" }
             .HighlightingChanges()
             .Describing(replica => DescribeReplica(service, partition, replica))
-            .Acting(ReplicaActions(service, partition), host)
+            .Acting(ReplicaActions(service, partition))
             .Column("ID", Constraint.Length(19), r => Plain(r.Id), r => r.Id)
             .Column("NODE", Constraint.Fill(1), r => Plain(r.NodeName), r => r.NodeName)
             .Column("ROLE", Constraint.Length(16), r => Role(r.Role), r => r.Role)
@@ -125,8 +128,8 @@ public sealed partial class Views(ClusterQueries queries, IActionHost host)
                 Empty = "no code packages",
             }
             .HighlightingChanges()
-            .Describing(codePackage => DescribeCodePackage(node, app, codePackage))
-            .Acting(CodePackageActions(node, app), host)
+            .Describing(codePackage => DescribeCodePackage(node, app, package.Name, codePackage))
+            .Acting(CodePackageActions(node, app, package.Name))
             .Column("NAME", Constraint.Fill(2), c => Plain(c.Name), c => c.Name)
             .Column("STATUS", Constraint.Length(10), c => Status(c.Status), c => c.Status)
             .Column("VERSION", Constraint.Length(10), c => Plain(c.Version), c => c.Version)
@@ -187,6 +190,18 @@ public sealed partial class Views(ClusterQueries queries, IActionHost host)
         group.Rows.Count > 0 && group.Rows.All(c => c.Context.ReadOnly) && group.Rows[0].Context.Folder is not null
             ? Muted("read-only")
             : StyledText.Empty();
+
+    private Task<IReadOnlyList<ApplicationRow>> ApplicationsAsync(CancellationToken ct)
+    {
+        _serviceTypes.Clear();
+        return session.Queries.GetApplicationsAsync(ct);
+    }
+
+    private Task<IReadOnlyList<ServiceRow>> ServicesAsync(ApplicationRow app, CancellationToken ct)
+    {
+        _descriptions.Clear();
+        return session.Queries.GetServicesAsync(app.Id, ct);
+    }
 
     private static StyledText Role(string role) => role == "Primary" ? Colored(role, Theme.Current.Accent) : Plain(role);
 }
