@@ -1,18 +1,10 @@
 using Sfx.Core;
-using Sfx.Core.Auth;
 using Sfx.Web;
 
 namespace Sfx.Tests;
 
 public class CodePackageActionTests
 {
-    private static UiSession Session(bool readOnly = false)
-    {
-        var context = new ClusterContext("test", "localhost", [], new AuthOptions(), readOnly, false);
-        var cluster = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(null!));
-        return new UiSession(cluster, new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-test-{Guid.NewGuid():N}.log")), "0.0.0");
-    }
-
     private static Dictionary<string, string> CodePackage(string instanceId) => new()
     {
         ["node"] = "_Node_1",
@@ -27,7 +19,7 @@ public class CodePackageActionTests
     [Fact]
     public void Offers_restart_for_a_running_code_package()
     {
-        var action = Assert.Single(WebActions.For(Session(), "codepackage", CodePackage("133000000000000000")));
+        var action = Assert.Single(WebActions.For(new FakeCluster().Session(), "codepackage", CodePackage("133000000000000000")));
 
         Assert.Equal("codepackage.restart", action.Id);
         Assert.Equal("confirm", action.Risk);
@@ -37,19 +29,19 @@ public class CodePackageActionTests
     [Fact]
     public void Offers_nothing_without_an_instance_id()
     {
-        Assert.Empty(WebActions.For(Session(), "codepackage", CodePackage("")));
+        Assert.Empty(WebActions.For(new FakeCluster().Session(), "codepackage", CodePackage("")));
     }
 
     [Fact]
     public void Read_only_sessions_get_no_restart()
     {
-        Assert.Empty(WebActions.For(Session(readOnly: true), "codepackage", CodePackage("133000000000000000")));
+        Assert.Empty(WebActions.For(new FakeCluster().Session(readOnly: true), "codepackage", CodePackage("133000000000000000")));
     }
 
     [Fact]
     public async Task Refuses_to_run_without_an_instance_id()
     {
-        var session = Session();
+        var session = new FakeCluster().Session();
         var target = CodePackage("");
 
         var ex = await Assert.ThrowsAsync<ActionException>(() =>

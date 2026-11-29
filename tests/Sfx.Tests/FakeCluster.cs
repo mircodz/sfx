@@ -1,6 +1,9 @@
 using System.Reflection;
 using Microsoft.ServiceFabric.Client;
 using Microsoft.ServiceFabric.Common;
+using Sfx.Core;
+using Sfx.Core.Auth;
+using Sfx.Web;
 
 namespace Sfx.Tests;
 
@@ -17,6 +20,14 @@ public sealed class FakeCluster
     public IServiceFabricClient Client { get; }
 
     public List<(string Method, object?[] Args)> Calls { get; } = [];
+
+    /// <summary>A connection to this cluster through a context named "test".</summary>
+    public ClusterSession Connection(bool readOnly = false, bool power = false) =>
+        new(new ClusterContext("test", "localhost", [], new AuthOptions(), readOnly, power), new Uri("http://localhost:19080"), new ClusterQueries(Client));
+
+    /// <summary>The browser's session on <see cref="Connection"/>, logging to <paramref name="log"/> or a fresh temporary file.</summary>
+    public UiSession Session(bool readOnly = false, bool power = false, string? log = null) =>
+        new(Connection(readOnly, power), new ActionLog(log ?? Path.Combine(Path.GetTempPath(), $"sfx-test-{Guid.NewGuid():N}.log")), "0.0.0");
 
     /// <summary>Answers an async method with what <paramref name="answer"/> returns (or throws), given its arguments.</summary>
     public FakeCluster On(string method, Func<object?[], object?> answer)

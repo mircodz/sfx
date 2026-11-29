@@ -5,7 +5,6 @@ using Microsoft.ServiceFabric.Client.Exceptions;
 using Microsoft.ServiceFabric.Common;
 using Microsoft.ServiceFabric.Common.Exceptions;
 using Sfx.Core;
-using Sfx.Core.Auth;
 using Sfx.Web;
 using StoreFile = Microsoft.ServiceFabric.Common.FileInfo;
 
@@ -27,12 +26,8 @@ public sealed class WebLifecycleTests : IDisposable
         }
     }
 
-    private UiSession Session(FakeCluster? cluster = null, bool readOnly = false, bool power = false)
-    {
-        var context = new ClusterContext("test", "localhost", [], new AuthOptions(), readOnly, power);
-        var session = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(cluster?.Client!));
-        return new UiSession(session, new ActionLog(Path.Combine(_scratch, "actions.log")), "0.0.0");
-    }
+    private UiSession Session(FakeCluster? cluster = null, bool readOnly = false) =>
+        (cluster ?? new FakeCluster()).Session(readOnly, log: Path.Combine(_scratch, "actions.log"));
 
     private static Task<ActionResult> Run(UiSession session, ActionDto action, Dictionary<string, string>? inputs = null, string? confirm = null) =>
         WebActions.RunAsync(session, action.Id, new ActionRequest(new(action.Target), inputs, confirm, action.Signature), default);

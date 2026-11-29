@@ -1,25 +1,16 @@
 using Sfx.Core;
-using Sfx.Core.Auth;
 using Sfx.Web;
 
 namespace Sfx.Tests;
 
 public class WebActionTests
 {
-    // The checks under test all run before anything reaches the cluster, so no client is needed.
-    private static UiSession Session(bool readOnly = false, bool power = false)
-    {
-        var context = new ClusterContext("test", "localhost", [], new AuthOptions(), readOnly, power);
-        var cluster = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(null!));
-        return new UiSession(cluster, new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-test-{Guid.NewGuid():N}.log")), "0.0.0");
-    }
-
     private static Dictionary<string, string> UpNode => new() { ["node"] = "_Node_1", ["status"] = "Up" };
 
     [Fact]
     public void Read_only_sessions_get_no_actions()
     {
-        Assert.Empty(WebActions.For(Session(readOnly: true), "node", UpNode));
+        Assert.Empty(WebActions.For(new FakeCluster().Session(readOnly: true), "node", UpNode));
     }
 
     [Fact]
@@ -27,14 +18,14 @@ public class WebActionTests
     {
         var down = new Dictionary<string, string> { ["node"] = "_Node_1", ["status"] = "Down" };
 
-        Assert.DoesNotContain(WebActions.For(Session(), "node", down), a => a.Id == "node.remove-state");
-        Assert.Contains(WebActions.For(Session(power: true), "node", down), a => a.Id == "node.remove-state");
+        Assert.DoesNotContain(WebActions.For(new FakeCluster().Session(), "node", down), a => a.Id == "node.remove-state");
+        Assert.Contains(WebActions.For(new FakeCluster().Session(power: true), "node", down), a => a.Id == "node.remove-state");
     }
 
     [Fact]
     public void Offers_only_what_applies()
     {
-        var ids = WebActions.For(Session(), "node", UpNode).Select(a => a.Id).ToList();
+        var ids = WebActions.For(new FakeCluster().Session(), "node", UpNode).Select(a => a.Id).ToList();
 
         Assert.Contains("node.deactivate", ids);
         Assert.DoesNotContain("node.activate", ids);
@@ -43,7 +34,7 @@ public class WebActionTests
     [Fact]
     public async Task Refuses_a_target_it_did_not_offer()
     {
-        var session = Session();
+        var session = new FakeCluster().Session();
         var action = WebActions.For(session, "node", UpNode).Single(a => a.Id == "node.deactivate");
         var forged = new Dictionary<string, string>(action.Target) { ["node"] = "_Node_2" };
 
@@ -56,7 +47,7 @@ public class WebActionTests
     public async Task Refuses_a_choice_it_did_not_offer()
     {
         // RemoveData is its own destructive action; it mustn't be reachable through the plain deactivate.
-        var session = Session();
+        var session = new FakeCluster().Session();
         var action = WebActions.For(session, "node", UpNode).Single(a => a.Id == "node.deactivate");
 
         var ex = await Assert.ThrowsAsync<ActionException>(() =>
@@ -70,7 +61,7 @@ public class WebActionTests
     [Fact]
     public async Task Destructive_actions_need_the_name_typed()
     {
-        var session = Session();
+        var session = new FakeCluster().Session();
         var action = WebActions.For(session, "node", UpNode).Single(a => a.Id == "node.restart");
 
         Assert.Equal("_Node_1", action.ConfirmText);
@@ -92,9 +83,9 @@ public class WebActionTests
     [Fact]
     public async Task Recovering_a_services_partitions_is_a_power_action_with_its_name_typed()
     {
-        Assert.DoesNotContain(WebActions.For(Session(), "service", Service), a => a.Id == "service.recover");
+        Assert.DoesNotContain(WebActions.For(new FakeCluster().Session(), "service", Service), a => a.Id == "service.recover");
 
-        var session = Session(power: true);
+        var session = new FakeCluster().Session(power: true);
         var recover = WebActions.For(session, "service", Service).Single(a => a.Id == "service.recover");
         Assert.Equal("destructive", recover.Risk);
         Assert.Equal("fabric:/shop/Counter", recover.ConfirmText);
@@ -102,13 +93,6 @@ public class WebActionTests
         var ex = await Assert.ThrowsAsync<ActionException>(() =>
             WebActions.RunAsync(session, recover.Id, new ActionRequest(new(recover.Target), null, null, recover.Signature), default));
         Assert.Equal("Type 'fabric:/shop/Counter' to confirm.", ex.Message);
-    }
-
-    private static UiSession Session(FakeCluster cluster)
-    {
-        var context = new ClusterContext("test", "localhost", [], new AuthOptions(), false, true);
-        var session = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(cluster.Client));
-        return new UiSession(session, new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-test-{Guid.NewGuid():N}.log")), "0.0.0");
     }
 
     [Fact]
@@ -121,7 +105,7 @@ public class WebActionTests
             tab.Cancel();
             cancelled = ((CancellationToken)args[^1]!).IsCancellationRequested;
         });
-        var session = Session(cluster);
+        var session = cluster.Session(power: true);
         var recover = WebActions.For(session, "service", Service).Single(a => a.Id == "service.recover");
 
         var request = new ActionRequest(new(recover.Target), null, "fabric:/shop/Counter", recover.Signature);
@@ -137,7 +121,7 @@ public class WebActionTests
     public async Task Stopping_sfx_ui_stops_a_change_and_logs_it()
     {
         var cluster = new FakeCluster().OnCall("RecoverServicePartitionsAsync", args => ((CancellationToken)args[^1]!).ThrowIfCancellationRequested());
-        var session = Session(cluster);
+        var session = cluster.Session(power: true);
         var recover = WebActions.For(session, "service", Service).Single(a => a.Id == "service.recover");
 
         var ex = await Assert.ThrowsAsync<ActionException>(() => WebActions.RunAsync(
@@ -154,7 +138,7 @@ public class WebActionTests
     [Fact]
     public async Task Power_can_be_turned_off_under_an_offered_action()
     {
-        var session = Session(power: true);
+        var session = new FakeCluster().Session(power: true);
         var down = new Dictionary<string, string> { ["node"] = "_Node_1", ["status"] = "Down" };
         var action = WebActions.For(session, "node", down).Single(a => a.Id == "node.remove-state");
         session.Power = false;
@@ -167,7 +151,7 @@ public class WebActionTests
     [Fact]
     public async Task Fault_analysis_actions_need_the_service()
     {
-        var session = Session(power: true);
+        var session = new FakeCluster().Session(power: true);
         var up = new Dictionary<string, string> { ["node"] = "_Node_1", ["status"] = "Up" };
         var stop = WebActions.For(session, "node", up).Single(a => a.Id == "node.stop");
 

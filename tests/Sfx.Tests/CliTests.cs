@@ -109,9 +109,7 @@ public sealed class CliTests : IDisposable
 
     private UiSession Session(FakeCluster cluster, bool readOnly = false)
     {
-        var context = new ClusterContext("test", "localhost", [], new AuthOptions(), readOnly, false);
-        var session = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(cluster.Client));
-        var ui = new UiSession(session, new ActionLog(Path.Combine(_scratch, "actions.log")), "0.0.0");
+        var ui = cluster.Session(readOnly, log: Path.Combine(_scratch, "actions.log"));
         ui.KnowSystemServices(new SystemServices(EventStore: false, RepairManager: false, FaultAnalysis: true));
         return ui;
     }
@@ -233,8 +231,7 @@ public sealed class CliTests : IDisposable
         listener.Stop();
         const string token = "0123456789abcdef0123456789abcdef";
         var cluster = Cluster();
-        var context = new ClusterContext("test", "localhost", [], new AuthOptions());
-        var session = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(cluster.Client));
+        var session = cluster.Connection();
         var store = ContextStore.Load(Path.Combine(_scratch, "config.toml"));
         var host = new UiHost(session, store, new ClusterConnector(BuiltInAuth.Providers), new ActionLog(Path.Combine(_scratch, "actions.log")), "0.0.0");
         // The CLI offers every action, as the browser does with power on.

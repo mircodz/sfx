@@ -1,19 +1,11 @@
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
-using Sfx.Core.Auth;
 using Sfx.Web;
 
 namespace Sfx.Tests;
 
 public class ClusterUpgradeTests
 {
-    private static UiSession Session(bool readOnly = false)
-    {
-        var context = new ClusterContext("test", "localhost", [], new AuthOptions(), readOnly, false);
-        var cluster = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(null!));
-        return new UiSession(cluster, new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-test-{Guid.NewGuid():N}.log")), "0.0.0");
-    }
-
     private static Dictionary<string, string> Cluster(string azureManaged) => new() { ["name"] = "test", ["azureManaged"] = azureManaged };
 
     [Fact]
@@ -102,7 +94,7 @@ public class ClusterUpgradeTests
     [Fact]
     public void Offers_the_upgrade_only_when_azure_does_not_manage_the_cluster()
     {
-        var action = WebActions.For(Session(), "cluster", Cluster("false")).Single(a => a.Id == "cluster.upgrade");
+        var action = WebActions.For(new FakeCluster().Session(), "cluster", Cluster("false")).Single(a => a.Id == "cluster.upgrade");
 
         Assert.Equal("confirm", action.Risk);
         Assert.True(action.Form);
@@ -111,15 +103,15 @@ public class ClusterUpgradeTests
         Assert.Equal(["version", "version", "choice"], action.Inputs.Select(i => i.Kind));
         Assert.Equal("monitored-rollback", action.Inputs[2].Default);
 
-        Assert.DoesNotContain(WebActions.For(Session(), "cluster", Cluster("true")), a => a.Id == "cluster.upgrade");
-        Assert.DoesNotContain(WebActions.For(Session(), "cluster", Cluster("unknown")), a => a.Id == "cluster.upgrade");
-        Assert.Empty(WebActions.For(Session(readOnly: true), "cluster", Cluster("false")));
+        Assert.DoesNotContain(WebActions.For(new FakeCluster().Session(), "cluster", Cluster("true")), a => a.Id == "cluster.upgrade");
+        Assert.DoesNotContain(WebActions.For(new FakeCluster().Session(), "cluster", Cluster("unknown")), a => a.Id == "cluster.upgrade");
+        Assert.Empty(WebActions.For(new FakeCluster().Session(readOnly: true), "cluster", Cluster("false")));
     }
 
     [Fact]
     public async Task Refuses_to_upgrade_a_cluster_azure_manages()
     {
-        var session = Session();
+        var session = new FakeCluster().Session();
         var target = Cluster("true");
         var request = new ActionRequest(target, new()
         {
@@ -134,7 +126,7 @@ public class ClusterUpgradeTests
     [Fact]
     public async Task Needs_a_code_or_config_version()
     {
-        var session = Session();
+        var session = new FakeCluster().Session();
         var action = WebActions.For(session, "cluster", Cluster("false")).Single(a => a.Id == "cluster.upgrade");
 
         var ex = await Assert.ThrowsAsync<ActionException>(() => WebActions.RunAsync(
@@ -149,7 +141,7 @@ public class ClusterUpgradeTests
     [Fact]
     public async Task Refuses_application_limits_before_reaching_the_cluster()
     {
-        var session = Session();
+        var session = new FakeCluster().Session();
         var action = WebActions.For(session, "cluster", Cluster("false")).Single(a => a.Id == "cluster.upgrade");
         var inputs = new Dictionary<string, string>
         {
@@ -195,7 +187,7 @@ public class ClusterUpgradeTests
     [Fact]
     public void Offers_the_upgrade_plans_in_order()
     {
-        var action = WebActions.For(Session(), "cluster", Cluster("false")).Single(a => a.Id == "cluster.upgrade");
+        var action = WebActions.For(new FakeCluster().Session(), "cluster", Cluster("false")).Single(a => a.Id == "cluster.upgrade");
         var mode = action.Inputs.Single(i => i.Name == "mode");
 
         Assert.Equal(["monitored-rollback", "monitored-manual", "unmonitored-auto", "unmonitored-manual"], mode.Choices!.Select(c => c.Value));

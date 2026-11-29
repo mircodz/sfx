@@ -1,5 +1,4 @@
 using Sfx.Core;
-using Sfx.Core.Auth;
 using Sfx.Web;
 
 namespace Sfx.Tests;
@@ -139,19 +138,12 @@ public class SettleCheckTests
 
 public class OperationTrackingTests
 {
-    private static UiSession Session()
-    {
-        var context = new ClusterContext("test", "localhost", [], new AuthOptions(), false, false);
-        var cluster = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(null!));
-        return new UiSession(cluster, new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-test-{Guid.NewGuid():N}.log")), "0.0.0");
-    }
-
     private static Args Empty => new(new Dictionary<string, string>());
 
     [Fact]
     public void Actions_with_nothing_to_wait_for_are_done_when_requested()
     {
-        var session = Session();
+        var session = new FakeCluster().Session();
 
         var operation = session.Track("partition.reset-load", "Reset the load of partition 1", Empty, Empty);
 
@@ -164,7 +156,7 @@ public class OperationTrackingTests
     [Fact]
     public void Keeps_the_last_50_newest_first()
     {
-        var session = Session();
+        var session = new FakeCluster().Session();
 
         for (var i = 0; i < 55; i++)
         {

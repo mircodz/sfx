@@ -1,5 +1,4 @@
 using Sfx.Core;
-using Sfx.Core.Auth;
 using Sfx.Web;
 
 namespace Sfx.Tests;
@@ -129,9 +128,7 @@ public class UpgradePolicyTests
     [Fact]
     public async Task The_action_refuses_monitoring_settings_on_an_unmonitored_upgrade_before_reaching_the_cluster()
     {
-        var context = new ClusterContext("test", "localhost", [], new AuthOptions(), false, false);
-        var cluster = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(null!));
-        var session = new UiSession(cluster, new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-test-{Guid.NewGuid():N}.log")), "0.0.0");
+        var session = new FakeCluster().Session();
         var target = new Dictionary<string, string>
         {
             ["applicationId"] = "orders",
