@@ -85,6 +85,27 @@ public sealed class ActionRunnerTests
     }
 
     [Fact]
+    public async Task Placement_of_a_big_service_is_recounted_every_partitions_per_100_seconds()
+    {
+        var partitions = Enumerable.Range(0, 200)
+            .Select(_ => new StatefulServicePartitionInfo(
+                HealthState.Ok,
+                ServicePartitionStatus.Ready,
+                new SingletonPartitionInformation(new PartitionId(Guid.NewGuid())),
+                targetReplicaSetSize: 3))
+            .ToArray<ServicePartitionInfo>();
+        var cluster = new FakeCluster().Paged("GetPartitionInfoListAsync", partitions).Paged<ReplicaInfo>("GetReplicaInfoListAsync");
+        var probe = Catalogue.Placed(Fast(cluster), "orders~Counter", null, _ => Task.FromResult((3, true)));
+
+        var first = await probe(default);
+        var second = await probe(default);
+
+        Assert.Equal(OperationPhase.Running, first.Phase);
+        Assert.Equal(first, second);
+        Assert.Equal(200, cluster.CallsTo("GetReplicaInfoListAsync").Count);
+    }
+
+    [Fact]
     public void The_log_marks_the_front_end_that_asked_for_it_after_the_user_keeping_six_fields()
     {
         var path = Path.Combine(Path.GetTempPath(), $"sfx-via-{Guid.NewGuid():N}.log");

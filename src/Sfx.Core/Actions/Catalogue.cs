@@ -504,11 +504,19 @@ public static class Catalogue
         return new ApplicationUpgradeRequest(inputs["version"], plan, set, reset, UpgradePolicy.Parse(PolicyFields(inputs), plan.Monitored));
     }
 
+    internal static Probe ScaleFollow(ActionSession s, Args target, Args inputs) =>
+        Placed(s, target["serviceId"], null, _ => Task.FromResult((inputs.Int("count"), target["kind"] == nameof(ServiceKind.Stateful))));
+
     /// <summary>
-    /// A big service costs a call per partition, so it's recounted every partitions/100 seconds (at least 3); polls in
-    /// between get the last count.
+    /// Every partition of the service (or just <paramref name="partitionId"/>) has the <paramref name="requested"/> number of
+    /// replicas or instances ready. A big service costs a call per partition, so it's recounted every partitions/100 seconds
+    /// (at least every <see cref="ActionSession.PollInterval"/>); polls in between get the last count.
     /// </summary>
-    internal static Probe ScaleFollow(ActionSession s, Args target, Args inputs)
+    public static Probe Placed(
+        ActionSession s,
+        string serviceId,
+        string? partitionId,
+        Func<CancellationToken, Task<(int Count, bool Stateful)>> requested)
     {
         (OperationPhase Phase, string Detail)? last = null;
         var next = DateTime.MinValue;
@@ -518,16 +526,17 @@ public static class Catalogue
             {
                 return previous;
             }
-            var partitions = await s.Queries.GetPartitionsAsync(target["serviceId"], ct);
+            var partitions = (await s.Queries.GetPartitionsAsync(serviceId, ct)).Where(p => partitionId is null || p.Id.ToString() == partitionId).ToList();
+            var (count, stateful) = await requested(ct);
             var counts = await ReadyCountsAsync(s, partitions, ct);
-            next = DateTime.UtcNow + TimeSpan.FromSeconds(Math.Max(3, partitions.Count / 100.0));
-            last = Settle.Scale(inputs.Int("count"), counts, target["kind"] == nameof(ServiceKind.Stateful));
+            next = DateTime.UtcNow + TimeSpan.FromSeconds(Math.Max(s.PollInterval.TotalSeconds, partitions.Count / 100.0));
+            last = Settle.Scale(count, counts, stateful);
             return last.Value;
         };
     }
 
     /// <summary>Per partition: its status and how many of its replicas or instances are ready, as <see cref="Settle.Scale"/> takes them.</summary>
-    public static async Task<IReadOnlyList<(string Status, int Ready)>> ReadyCountsAsync(
+    private static async Task<IReadOnlyList<(string Status, int Ready)>> ReadyCountsAsync(
         ActionSession s,
         IReadOnlyList<PartitionRow> partitions,
         CancellationToken ct) =>

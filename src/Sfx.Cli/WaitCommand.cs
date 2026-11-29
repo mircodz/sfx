@@ -97,14 +97,16 @@ internal static class WaitCommand
         };
     }
 
-    /// <summary>Every partition (or <paramref name="partition"/>) is ready with the service's target count.</summary>
-    private static Probe Placed(UiSession s, string serviceId, Guid? partition) => async ct =>
-    {
-        var settings = await s.ServiceSettings.GetAsync(serviceId, ct);
-        var count = int.Parse(settings.Settings.First(x => x.Key == "count").Value, CultureInfo.InvariantCulture);
-        var partitions = (await s.Queries.GetPartitionsAsync(serviceId, ct)).Where(p => partition is null || p.Id.ToString() == partition.ToString()).ToList();
-        return Settle.Scale(count, await Catalogue.ReadyCountsAsync(s, partitions, ct), settings.Stateful);
-    };
+    /// <summary>Every partition (or <paramref name="partition"/>) is ready with the service's target count, as it is then.</summary>
+    private static Probe Placed(UiSession s, string serviceId, Guid? partition) => Catalogue.Placed(
+        s,
+        serviceId,
+        partition?.ToString(),
+        async ct =>
+        {
+            var settings = await s.ServiceSettings.GetAsync(serviceId, ct);
+            return (int.Parse(settings.Settings.First(x => x.Key == "count").Value, CultureInfo.InvariantCulture), settings.Stateful);
+        });
 
     /// <summary>Looks it up again each time: done once the cluster says there's no such thing.</summary>
     private static Probe Gone(UiSession s, EntityRef reference) => reference is EntityRef.Cluster or EntityRef.Upgrade
