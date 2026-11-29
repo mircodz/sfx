@@ -853,13 +853,13 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
-    public async Task A_call_that_times_out_is_a_cluster_failure()
+    public async Task A_call_that_times_out_exits_4()
     {
         var cluster = Cluster().Throws("GetNodeInfoListAsync", new TaskCanceledException());
 
         var result = await Run(Session(cluster), "get", "nodes");
 
-        Assert.Equal(1, result.Code);
+        Assert.Equal(4, result.Code);
         Assert.Equal("sfx: the cluster didn't answer: timed out after 30s\n", result.Error);
     }
 
