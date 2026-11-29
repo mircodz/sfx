@@ -577,6 +577,53 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Store_ls_on_a_store_that_isnt_native_is_refused()
+    {
+        var cluster = Store()
+            .On("GetImageStoreConnectionStringAsync", "xstore:DefaultEndpointsProtocol=https;Container=apps")
+            .Throws("GetImageStoreRootContentAsync", new ServiceFabricException("not supported", FabricErrorCodes.E_FAIL, false));
+
+        var result = await Run(Session(cluster), "store", "ls");
+
+        Assert.Equal(3, result.Code);
+        Assert.Equal(
+            "sfx: This cluster keeps packages in Azure blob storage, which can't be browsed through the cluster; only the native image store "
+                + "(fabric:ImageStore) can.\n",
+            result.Error);
+    }
+
+    [Fact]
+    public async Task Store_ls_of_a_missing_path_exits_1()
+    {
+        var result = await Run(Session(Store()), "store", "ls", "store:/Nothing");
+
+        Assert.Equal((1, "sfx: There's nothing at Nothing in the image store.\n"), (result.Code, result.Error));
+    }
+
+    [Fact]
+    public async Task No_answer_in_time_exits_4()
+    {
+        var cluster = Cluster().Throws("GetNodeInfoListAsync", SfxException.Unavailable("No answer within 10 minutes; check the cluster."));
+
+        var result = await Run(Session(cluster), "get", "nodes");
+
+        Assert.Equal((4, "sfx: No answer within 10 minutes; check the cluster.\n"), (result.Code, result.Error));
+    }
+
+    [Theory]
+    [InlineData(ErrorKind.Invalid, 2)]
+    [InlineData(ErrorKind.Unsupported, 2)]
+    [InlineData(ErrorKind.NotFound, 1)]
+    [InlineData(ErrorKind.Refused, 3)]
+    [InlineData(ErrorKind.Conflict, 3)]
+    [InlineData(ErrorKind.Unavailable, 4)]
+    [InlineData(ErrorKind.Failed, 1)]
+    public void Each_kind_of_error_has_its_exit_code(ErrorKind kind, int code)
+    {
+        Assert.Equal(("Why.", code), Scripting.Failure(new SfxException(kind, "Why.")));
+    }
+
+    [Fact]
     public async Task Store_ls_long_shows_sizes_and_packages()
     {
         var result = await Run(Session(Store()), "store", "ls", "-l");

@@ -25,7 +25,8 @@ public static class Scripting
                        replica/<partition id>/<id>, type/<name>[@<version>], store:/<path>
         The cluster: -c <context>, --endpoint <endpoint> [--auth <methods>], or the active context.
         Only prompts (to sign in) when run in a terminal; otherwise a sign-in that needs a person fails with exit 5.
-        Exit codes: 0 ok, 1 the cluster call failed or found nothing, 2 usage, 5 couldn't connect or sign in.
+        Exit codes: 0 ok, 1 the cluster call failed or found nothing, 2 usage or invalid input, 3 refused or the cluster's
+        state is in the way, 4 no answer in time, 5 couldn't connect or sign in.
         Errors go to stderr: "sfx: <message>", or {"error": "<message>"} with -o json. sfx <command> --help for more.
         """;
 

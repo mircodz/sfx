@@ -91,8 +91,9 @@ sfx actions node/_Node_0             # what can be done to it; runs nothing
 sfx store du store:/Store
 ```
 
-Exit codes: 0 ok, 1 the cluster call failed or found nothing, 2 usage, 5 couldn't connect or sign in. Errors go to
-stderr. `sfx <command> --help` has the details.
+Exit codes: 0 ok, 1 the cluster call failed or found nothing, 2 usage or invalid input, 3 refused or the cluster's state
+is in the way, 4 no answer in time, 5 couldn't connect or sign in. Errors go to stderr. `sfx <command> --help` has the
+details.
 
 ### Keys
 
