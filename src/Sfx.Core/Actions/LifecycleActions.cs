@@ -26,7 +26,7 @@ public static class LifecycleActions
         // Application types: target typeName, version, status, inUse ("true"/"false"), and "default:{name}" per parameter.
 
         new(
-            "create-application",
+            "type.create-application",
             "type",
             "Create application",
             Risk.Confirm,
@@ -47,7 +47,11 @@ public static class LifecycleActions
                 return Settle.EntityStatus((await s.Queries.GetApplicationAsync(id, ct))?.Status, nameof(ApplicationStatus.Ready), "application");
             }),
 
-        new("unprovision-type", "type", "Unprovision", Risk.Destructive,
+        new(
+            "type.unprovision",
+            "type",
+            "Unprovision",
+            Risk.Destructive,
             (t, _) => $"Unprovision {t["typeName"]} {t["version"]}",
             (s, t, _, ct) => s.Lifecycle.UnprovisionAsync(t["typeName"], t["version"], ct),
             "No application can be created from or upgraded to this version until it's provisioned again.",
@@ -60,7 +64,7 @@ public static class LifecycleActions
         // Applications: WebActions' application target plus serviceTypes ("{name}={Stateful|Stateless}" per line).
 
         new(
-            "create-service",
+            "application.create-service",
             "application",
             "Create service",
             Risk.Confirm,
@@ -94,7 +98,7 @@ public static class LifecycleActions
             }),
 
         new(
-            "edit-service-settings",
+            "service.edit",
             "service",
             "Edit settings",
             Risk.Confirm,
@@ -118,7 +122,7 @@ public static class LifecycleActions
         // Upgrades: WebActions' upgrade target plus plan (the followed plan's id; empty when unknown).
 
         new(
-            "change-upgrade-plan",
+            "upgrade.change-plan",
             "upgrade",
             "Change plan",
             Risk.Confirm,
@@ -140,7 +144,7 @@ public static class LifecycleActions
         // Image store entries: target path, name, entry ("folder"/"file"), provision ("true" for an unprovisioned package folder).
 
         new(
-            "delete-store-content",
+            "store.delete",
             "store",
             "Delete",
             Risk.Destructive,
@@ -151,7 +155,7 @@ public static class LifecycleActions
             ConfirmText: t => t["name"]),
 
         new(
-            "provision-package",
+            "store.provision",
             "store",
             "Provision",
             Risk.Confirm,
@@ -206,7 +210,7 @@ public static class LifecycleActions
                 : (line, false))
             .ToList();
 
-    /// <summary>The create-service form's service; its name is relative to the application, or full.</summary>
+    /// <summary>The application.create-service form's service; its name is relative to the application, or full.</summary>
     public static NewService NewService(Args application, Args inputs)
     {
         var name = ServiceName(application["name"], inputs["name"]);

@@ -26,7 +26,7 @@ public sealed record StoreUsageDto(
 /// <param name="Size">In bytes, if asked for (GET /api/store/size) within the last minute; null otherwise.</param>
 /// <param name="Package">Set for a top-level folder holding an application package (an ApplicationManifest.xml).</param>
 /// <param name="Reserved">One of the cluster's own folders (Store, WindowsFabricStore) or in one: never deleted.</param>
-/// <param name="Actions">delete-store-content and provision-package, where they apply.</param>
+/// <param name="Actions">store.delete and store.provision, where they apply.</param>
 public sealed record StoreFolderDto(
     string Path,
     string Name,

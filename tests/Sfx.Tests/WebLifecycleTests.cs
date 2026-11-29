@@ -41,12 +41,12 @@ public sealed class WebLifecycleTests : IDisposable
     {
         var dto = ApiLifecycle.Type(Session(), Type(), []);
 
-        var create = dto.Actions.Single(a => a.Id == "create-application");
+        var create = dto.Actions.Single(a => a.Id == "type.create-application");
         Assert.True(create.Form);
         Assert.Equal(
             [("name", "text", "fabric:/"), ("param:Count", "text", "3"), ("param:Port", "text", "8080")],
             create.Inputs.Select(i => (i.Name, i.Kind, i.Default)).ToList());
-        var unprovision = dto.Actions.Single(a => a.Id == "unprovision-type");
+        var unprovision = dto.Actions.Single(a => a.Id == "type.unprovision");
         Assert.Equal("destructive", unprovision.Risk);
         Assert.Equal("1.0.0", unprovision.ConfirmText);
     }
@@ -57,8 +57,8 @@ public sealed class WebLifecycleTests : IDisposable
         var dto = ApiLifecycle.Type(Session(), Type(), ["fabric:/shop"]);
 
         Assert.Equal(["fabric:/shop"], dto.Applications);
-        Assert.DoesNotContain(dto.Actions, a => a.Id == "unprovision-type");
-        Assert.Contains(dto.Actions, a => a.Id == "create-application");
+        Assert.DoesNotContain(dto.Actions, a => a.Id == "type.unprovision");
+        Assert.Contains(dto.Actions, a => a.Id == "type.create-application");
     }
 
     [Fact]
@@ -79,7 +79,7 @@ public sealed class WebLifecycleTests : IDisposable
             }))
             .OnCall("CreateApplicationAsync");
         var session = Session(cluster);
-        var create = ApiLifecycle.Type(session, Type(), []).Actions.Single(a => a.Id == "create-application");
+        var create = ApiLifecycle.Type(session, Type(), []).Actions.Single(a => a.Id == "type.create-application");
 
         var result = await Run(session, create, new() { ["name"] = "shop", ["param:Port"] = "8080", ["param:Count"] = "5" });
 
@@ -101,7 +101,7 @@ public sealed class WebLifecycleTests : IDisposable
     [Fact]
     public void An_application_offers_creating_a_service_of_its_types()
     {
-        var create = WebActions.For(Session(), "application", Application("CounterType=Stateful\nWebType=Stateless")).Single(a => a.Id == "create-service");
+        var create = WebActions.For(Session(), "application", Application("CounterType=Stateful\nWebType=Stateless")).Single(a => a.Id == "application.create-service");
 
         Assert.True(create.Form);
         var inputs = create.Inputs.ToDictionary(i => i.Name);
@@ -118,17 +118,17 @@ public sealed class WebLifecycleTests : IDisposable
     [Fact]
     public void Creating_a_service_is_not_offered_without_service_types_or_on_the_system_application()
     {
-        Assert.DoesNotContain(WebActions.For(Session(), "application", Application("")), a => a.Id == "create-service");
+        Assert.DoesNotContain(WebActions.For(Session(), "application", Application("")), a => a.Id == "application.create-service");
         var system = Application("X=Stateful");
         system["applicationId"] = ClusterQueries.SystemApplicationId;
-        Assert.DoesNotContain(WebActions.For(Session(), "application", system), a => a.Id == "create-service");
+        Assert.DoesNotContain(WebActions.For(Session(), "application", system), a => a.Id == "application.create-service");
     }
 
     [Fact]
     public async Task Creating_a_service_needs_a_name_and_a_type_it_offered()
     {
         var session = Session();
-        var create = WebActions.For(session, "application", Application("CounterType=Stateful")).Single(a => a.Id == "create-service");
+        var create = WebActions.For(session, "application", Application("CounterType=Stateful")).Single(a => a.Id == "application.create-service");
         Dictionary<string, string> Inputs(string name, string type) => new()
         {
             ["name"] = name,
@@ -186,7 +186,7 @@ public sealed class WebLifecycleTests : IDisposable
     {
         var cluster = new FakeCluster().On("GetServiceDescriptionAsync", Counter()).OnCall("UpdateServiceAsync");
         var session = Session(cluster);
-        return (cluster, session, WebActions.For(session, "service", CounterTarget()).Single(a => a.Id == "edit-service-settings"));
+        return (cluster, session, WebActions.For(session, "service", CounterTarget()).Single(a => a.Id == "service.edit"));
     }
 
     [Theory]
@@ -225,8 +225,8 @@ public sealed class WebLifecycleTests : IDisposable
         var system = CounterTarget();
         system["applicationId"] = ClusterQueries.SystemApplicationId;
 
-        Assert.DoesNotContain(WebActions.For(Session(), "service", system), a => a.Id == "edit-service-settings");
-        Assert.DoesNotContain(WebActions.For(Session(readOnly: true), "service", CounterTarget()), a => a.Id == "edit-service-settings");
+        Assert.DoesNotContain(WebActions.For(Session(), "service", system), a => a.Id == "service.edit");
+        Assert.DoesNotContain(WebActions.For(Session(readOnly: true), "service", CounterTarget()), a => a.Id == "service.edit");
     }
 
     [Fact]
@@ -255,8 +255,8 @@ public sealed class WebLifecycleTests : IDisposable
     [InlineData("Failed", false)]
     public void The_plan_can_change_only_while_an_upgrade_goes_forward(string state, bool offered)
     {
-        Assert.Equal(offered, Api.UpgradeActions(Session(), Upgrade(state)).Any(a => a.Id == "change-upgrade-plan"));
-        Assert.Equal(offered, Api.UpgradeActions(Session(), Upgrade(state, kind: "cluster")).Any(a => a.Id == "change-upgrade-plan"));
+        Assert.Equal(offered, Api.UpgradeActions(Session(), Upgrade(state)).Any(a => a.Id == "upgrade.change-plan"));
+        Assert.Equal(offered, Api.UpgradeActions(Session(), Upgrade(state, kind: "cluster")).Any(a => a.Id == "upgrade.change-plan"));
         Assert.Empty(Api.UpgradeActions(Session(readOnly: true), Upgrade(state)));
     }
 
@@ -267,7 +267,7 @@ public sealed class WebLifecycleTests : IDisposable
     [InlineData("UnmonitoredAuto", "Rollback", "unmonitored-auto")]
     public void The_current_plan_is_preselected(string mode, string onFailure, string plan)
     {
-        var change = Api.UpgradeActions(Session(), Upgrade("RollingForwardInProgress", mode, onFailure)).Single(a => a.Id == "change-upgrade-plan");
+        var change = Api.UpgradeActions(Session(), Upgrade("RollingForwardInProgress", mode, onFailure)).Single(a => a.Id == "upgrade.change-plan");
 
         var input = Assert.Single(change.Inputs);
         Assert.Equal(("plan", "choice", plan), (input.Name, input.Kind, input.Default));
@@ -279,7 +279,7 @@ public sealed class WebLifecycleTests : IDisposable
     public async Task Changing_to_the_plan_it_already_follows_is_refused()
     {
         var session = Session();
-        var change = Api.UpgradeActions(session, Upgrade("RollingForwardPending")).Single(a => a.Id == "change-upgrade-plan");
+        var change = Api.UpgradeActions(session, Upgrade("RollingForwardPending")).Single(a => a.Id == "upgrade.change-plan");
 
         var ex = await Assert.ThrowsAsync<SfxException>(() => Run(session, change, new() { ["plan"] = "monitored-manual" }));
 
@@ -291,7 +291,7 @@ public sealed class WebLifecycleTests : IDisposable
     {
         var cluster = new FakeCluster().OnCall("UpdateApplicationUpgradeAsync");
         var session = Session(cluster);
-        var change = Api.UpgradeActions(session, Upgrade("RollingForwardPending")).Single(a => a.Id == "change-upgrade-plan");
+        var change = Api.UpgradeActions(session, Upgrade("RollingForwardPending")).Single(a => a.Id == "upgrade.change-plan");
 
         var result = await Run(session, change, new() { ["plan"] = "unmonitored-auto" });
 
@@ -305,7 +305,7 @@ public sealed class WebLifecycleTests : IDisposable
         foreach (var kind in new[] { "application", "cluster" })
         {
             var ids = Api.UpgradeActions(Session(), Upgrade("RollingForwardPending", "UnmonitoredManual", "", kind)).Select(a => a.Id).ToList();
-            Assert.Equal(["upgrade.resume", "upgrade.rollback", "change-upgrade-plan"], ids);
+            Assert.Equal(["upgrade.resume", "upgrade.rollback", "upgrade.change-plan"], ids);
         }
     }
 
@@ -418,13 +418,13 @@ public sealed class WebLifecycleTests : IDisposable
         var folders = store.Folders.ToDictionary(f => f.Name);
         Assert.True(folders["Store"].Reserved);
         Assert.Empty(folders["Store"].Actions);
-        Assert.Equal(["delete-store-content"], folders["Logs"].Actions.Select(a => a.Id));
+        Assert.Equal(["store.delete"], folders["Logs"].Actions.Select(a => a.Id));
         Assert.Equal("Logs", folders["Logs"].Actions[0].ConfirmText);
         Assert.Equal("destructive", folders["Logs"].Actions[0].Risk);
-        Assert.Equal(["delete-store-content", "provision-package"], folders["ShopType_2.0.0"].Actions.Select(a => a.Id));
+        Assert.Equal(["store.delete", "store.provision"], folders["ShopType_2.0.0"].Actions.Select(a => a.Id));
         Assert.Equal(new StorePackageDto("ShopType", null, false, null), folders["ShopType_2.0.0"].Package);
         Assert.Null(folders["Logs"].Package);
-        Assert.Equal(["delete-store-content"], store.Files.Single().Actions.Select(a => a.Id));
+        Assert.Equal(["store.delete"], store.Files.Single().Actions.Select(a => a.Id));
         Assert.Null(store.Files.Single().Version);
     }
 
@@ -453,7 +453,7 @@ public sealed class WebLifecycleTests : IDisposable
         };
 
         var folder = ApiImageStore.Listing(Session(), Root, "Native", null, provisioned).Folders.Single(f => f.Name == "ShopType_2.0.0");
-        Assert.Equal(["delete-store-content"], folder.Actions.Select(a => a.Id));
+        Assert.Equal(["store.delete"], folder.Actions.Select(a => a.Id));
         Assert.Equal(new StorePackageDto("ShopType", "2.0.0", true, "Available"), folder.Package);
 
         var readOnly = ApiImageStore.Listing(Session(readOnly: true), Root, "Native", null, Packages);

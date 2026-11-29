@@ -89,7 +89,7 @@ internal static class ApiReads
         var upgrade = s.Inspector.GetApplicationUpgradeAsync(appId, ct);
         var manifest = s.Inspector.GetApplicationManifestAsync(info.TypeName, info.TypeVersion, ct);
         var defaultServicesUpgrade = s.DefaultServicesUpgradeEnabledAsync(ct);
-        // Only for the create-service form, so a read-only session doesn't ask.
+        // Only for the application.create-service form, so a read-only session doesn't ask.
         var serviceTypes = s.ReadOnly ? Task.FromResult("") : ServiceTypesTargetAsync(s, info.TypeName, info.TypeVersion, ct);
 
         var current = info.Parameters ?? new Dictionary<string, string>();
@@ -316,7 +316,7 @@ internal static class ApiReads
         }
     }
 
-    /// <summary>For the create-service action; empty when the service types can't be read.</summary>
+    /// <summary>For the application.create-service action; empty when the service types can't be read.</summary>
     private static async Task<string> ServiceTypesTargetAsync(UiSession s, string typeName, string typeVersion, CancellationToken ct)
     {
         try

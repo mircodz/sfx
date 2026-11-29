@@ -199,7 +199,7 @@ public sealed record DomainDto(string Name, string State);
 
 public sealed record UpgradingNodeDto(string Node, string Phase, IReadOnlyList<string> PendingSafetyChecks);
 
-/// <param name="Actions">upgrade.resume, upgrade.rollback and change-upgrade-plan, where they apply.</param>
+/// <param name="Actions">upgrade.resume, upgrade.rollback and upgrade.change-plan, where they apply.</param>
 /// <param name="Plan">The id of the <see cref="UpgradePlan"/> it follows (e.g. "monitored-manual"); null when it doesn't say.</param>
 public sealed record UpgradeDto(
     string Name,

@@ -8,7 +8,7 @@ namespace Sfx.Web;
 /// <param name="Status">Provisioning, Available, Unprovisioning or Failed.</param>
 /// <param name="StatusDetails">Why provisioning failed, when it did; null otherwise.</param>
 /// <param name="Applications">Names (fabric:/…) of the applications on this version.</param>
-/// <param name="Actions">create-application and unprovision-type, where they apply.</param>
+/// <param name="Actions">type.create-application and type.unprovision, where they apply.</param>
 public sealed record ApplicationTypeDto(
     string Name,
     string Version,
@@ -25,7 +25,7 @@ public sealed record ServiceTypeDto(string Name, bool Stateful, string Manifest,
 /// <param name="Value">Its value now; empty when the cluster's default applies.</param>
 public sealed record ServiceSettingDto(string Key, string Title, string Kind, string Value, IReadOnlyList<string>? Choices, int? Min, int? Max);
 
-/// <param name="Action">edit-service-settings, taking the changed settings by key; null when it isn't offered (read-only, or a system service).</param>
+/// <param name="Action">service.edit, taking the changed settings by key; null when it isn't offered (read-only, or a system service).</param>
 public sealed record ServiceSettingsDto(bool Stateful, IReadOnlyList<ServiceSettingDto> Settings, ActionDto? Action);
 
 internal static class ApiLifecycle
@@ -44,7 +44,7 @@ internal static class ApiLifecycle
             // Asked first so an unknown id is a 404 that says so.
             var service = Api.Service(await s.Inspector.GetServiceAsync(appId, serviceId, ct));
             var description = await s.Inspector.GetServiceDescriptionAsync(serviceId, ct);
-            var action = WebActions.For(s, "service", Api.ServiceTarget(service, appId, description)).FirstOrDefault(a => a.Id == "edit-service-settings");
+            var action = WebActions.For(s, "service", Api.ServiceTarget(service, appId, description)).FirstOrDefault(a => a.Id == "service.edit");
             return new ServiceSettingsDto(description is StatefulServiceDescription, ServiceSettings.Read(description).Select(Setting).ToList(), action);
         });
     }
