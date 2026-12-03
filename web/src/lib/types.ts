@@ -91,7 +91,7 @@ export interface ActionChoice {
 export interface ActionInput {
     name: string;
     label: string;
-    kind: "number" | "choice" | "flag" | "node" | "version" | "parameters" | "text";
+    kind: "number" | "choice" | "flag" | "node" | "version" | "parameters" | "text" | "seconds" | "percent";
     choices?: ActionChoice[] | null;
     default?: string | null;
 }

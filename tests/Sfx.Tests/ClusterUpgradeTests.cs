@@ -99,8 +99,10 @@ public class ClusterUpgradeTests
         Assert.Equal(("destructive", "test"), (action.Risk, action.ConfirmText));
         Assert.True(action.Form);
         Assert.Equal("Nodes restart domain by domain on the new version or configuration.", action.Warning);
-        Assert.Equal(["codeVersion", "configVersion", "mode"], action.Inputs.Select(i => i.Name));
-        Assert.Equal(["version", "version", "choice"], action.Inputs.Select(i => i.Kind));
+        Assert.Equal(["codeVersion", "configVersion", "mode"], action.Inputs.Take(3).Select(i => i.Name));
+        Assert.Equal(["version", "version", "choice"], action.Inputs.Take(3).Select(i => i.Kind));
+        Assert.Equal(UpgradePolicy.Fields.Where(f => f.AppliesTo(cluster: true)).Select(f => "policy." + f.Name), action.Inputs.Skip(3).Select(i => i.Name));
+        Assert.Contains(action.Inputs, i => i is { Name: "policy.maxPercentUnhealthyNodes", Kind: "percent", Required: false });
         Assert.Equal("monitored-rollback", action.Inputs[2].Default);
 
         Assert.DoesNotContain(WebActions.For(new FakeCluster().Session(), "cluster", Cluster("true")), a => a.Id == "cluster.upgrade");

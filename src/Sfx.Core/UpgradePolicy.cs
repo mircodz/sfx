@@ -38,19 +38,26 @@ public sealed record UpgradePolicy(
     public bool HasServiceTypeHealthPolicy =>
         MaxPercentUnhealthyServices is not null || MaxPercentUnhealthyPartitionsPerService is not null || MaxPercentUnhealthyReplicasPerPartition is not null;
 
-    private static readonly (string Name, string Label)[] ApplicationOnly =
+    /// <summary>The fields of a policy form, as <see cref="Parse"/> reads them.</summary>
+    public static IReadOnlyList<UpgradePolicyField> Fields { get; } =
     [
-        ("maxPercentUnhealthyDeployedApplications", "Max unhealthy deployed applications"),
-        ("maxPercentUnhealthyServices", "Max unhealthy services"),
-        ("maxPercentUnhealthyPartitionsPerService", "Max unhealthy partitions per service"),
-        ("maxPercentUnhealthyReplicasPerPartition", "Max unhealthy replicas per partition"),
+        new("healthCheckWait", "Health check wait", "seconds"),
+        new("healthCheckStable", "Health check stable duration", "seconds"),
+        new("healthCheckRetry", "Health check retry timeout", "seconds"),
+        new("upgradeDomainTimeout", "Upgrade domain timeout", "seconds"),
+        new("upgradeTimeout", "Upgrade timeout", "seconds"),
+        new("replicaSetCheckTimeout", "Replica set check timeout", "seconds"),
+        new("forceRestart", "Force restart", "flag"),
+        new("considerWarningAsError", "Consider warnings as errors", "flag"),
+        new("maxPercentUnhealthyDeployedApplications", "Max unhealthy deployed applications", "percent", Cluster: false),
+        new("maxPercentUnhealthyServices", "Max unhealthy services", "percent", Cluster: false),
+        new("maxPercentUnhealthyPartitionsPerService", "Max unhealthy partitions per service", "percent", Cluster: false),
+        new("maxPercentUnhealthyReplicasPerPartition", "Max unhealthy replicas per partition", "percent", Cluster: false),
+        new("maxPercentUnhealthyNodes", "Max unhealthy nodes", "percent", Cluster: true),
+        new("maxPercentUnhealthyApplications", "Max unhealthy applications", "percent", Cluster: true),
     ];
 
-    private static readonly (string Name, string Label)[] ClusterOnly =
-    [
-        ("maxPercentUnhealthyNodes", "Max unhealthy nodes"),
-        ("maxPercentUnhealthyApplications", "Max unhealthy applications"),
-    ];
+    private static string Label(string name) => Fields.First(f => f.Name == name).Label;
 
     /// <summary>
     /// Refuses a policy the upgrade wouldn't use: limits of the other kind of upgrade, which the cluster would silently
@@ -58,18 +65,22 @@ public sealed record UpgradePolicy(
     /// </summary>
     public void Require(bool monitored, bool cluster)
     {
-        (bool Set, string Label)[] other = cluster
+        (bool Set, string Name)[] other = cluster
             ?
             [
-                (MaxPercentUnhealthyDeployedApplications is not null, ApplicationOnly[0].Label),
-                (MaxPercentUnhealthyServices is not null, ApplicationOnly[1].Label),
-                (MaxPercentUnhealthyPartitionsPerService is not null, ApplicationOnly[2].Label),
-                (MaxPercentUnhealthyReplicasPerPartition is not null, ApplicationOnly[3].Label),
+                (MaxPercentUnhealthyDeployedApplications is not null, "maxPercentUnhealthyDeployedApplications"),
+                (MaxPercentUnhealthyServices is not null, "maxPercentUnhealthyServices"),
+                (MaxPercentUnhealthyPartitionsPerService is not null, "maxPercentUnhealthyPartitionsPerService"),
+                (MaxPercentUnhealthyReplicasPerPartition is not null, "maxPercentUnhealthyReplicasPerPartition"),
             ]
-            : [(MaxPercentUnhealthyNodes is not null, ClusterOnly[0].Label), (MaxPercentUnhealthyApplications is not null, ClusterOnly[1].Label)];
-        if (other.FirstOrDefault(o => o.Set) is { Set: true, Label: var label })
+            :
+            [
+                (MaxPercentUnhealthyNodes is not null, "maxPercentUnhealthyNodes"),
+                (MaxPercentUnhealthyApplications is not null, "maxPercentUnhealthyApplications"),
+            ];
+        if (other.FirstOrDefault(o => o.Set) is { Set: true, Name: var name })
         {
-            throw SfxException.Invalid($"{label} only applies to {(cluster ? "application" : "cluster")} upgrades.");
+            throw OnlyFor(name, cluster);
         }
         if (!monitored && (HasMonitoring || HasHealthPolicy || HasClusterHealthPolicy))
         {
@@ -78,11 +89,8 @@ public sealed record UpgradePolicy(
     }
 
     /// <summary>
-    /// Reads a policy typed into a form, by field name: "healthCheckWait", "healthCheckStable", "healthCheckRetry",
-    /// "upgradeDomainTimeout", "upgradeTimeout" and "replicaSetCheckTimeout" in whole seconds; "forceRestart" and
-    /// "considerWarningAsError" as true or false; the "maxPercentUnhealthy…" limits as 0 to 100. A missing or empty
-    /// field leaves the cluster's default; null when none is set. Throws a <see cref="SfxException"/> naming the field
-    /// it can't read.
+    /// Reads a policy typed into a form, by the names of <see cref="Fields"/>. A missing or empty field leaves the
+    /// cluster's default; null when none is set. Throws a <see cref="SfxException"/> naming the field it can't read.
     /// </summary>
     /// <param name="monitored">Whether the upgrade is monitored; timeouts, health checks and limits mean nothing otherwise.</param>
     /// <param name="cluster">
@@ -93,49 +101,57 @@ public sealed record UpgradePolicy(
         string? Field(string name) => fields.TryGetValue(name, out var value) && value.Length > 0 ? value : null;
 
         // A limit the upgrade doesn't use would be silently ignored by the cluster; say so instead.
-        foreach (var (name, label) in cluster ? ApplicationOnly : ClusterOnly)
+        if (Fields.FirstOrDefault(f => !f.AppliesTo(cluster) && Field(f.Name) is not null) is { } other)
         {
-            if (Field(name) is not null)
-            {
-                throw SfxException.Invalid($"{label} only applies to {(cluster ? "application" : "cluster")} upgrades.");
-            }
+            throw OnlyFor(other.Name, cluster);
         }
 
-        TimeSpan? Seconds(string name, string label) =>
+        TimeSpan? Seconds(string name) =>
             Field(name) is not { } text ? null
             : uint.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) ? TimeSpan.FromSeconds(seconds)
-            : throw SfxException.Invalid($"{label} must be a whole number of seconds.");
+            : throw SfxException.Invalid($"{Label(name)} must be a whole number of seconds.");
 
-        bool? Bool(string name, string label) => Field(name) switch
+        bool? Bool(string name) => Field(name) switch
         {
             null => null,
             "true" => true,
             "false" => false,
-            _ => throw SfxException.Invalid($"{label} must be true or false."),
+            _ => throw SfxException.Invalid($"{Label(name)} must be true or false."),
         };
 
-        int? Percent(string name, string label) =>
+        int? Percent(string name) =>
             Field(name) is not { } text ? null
             : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var percent) && percent <= 100 ? percent
-            : throw SfxException.Invalid($"{label} must be a percentage from 0 to 100.");
+            : throw SfxException.Invalid($"{Label(name)} must be a percentage from 0 to 100.");
 
         var policy = new UpgradePolicy(
-            HealthCheckWait: Seconds("healthCheckWait", "Health check wait"),
-            HealthCheckStable: Seconds("healthCheckStable", "Health check stable duration"),
-            HealthCheckRetry: Seconds("healthCheckRetry", "Health check retry timeout"),
-            UpgradeDomainTimeout: Seconds("upgradeDomainTimeout", "Upgrade domain timeout"),
-            UpgradeTimeout: Seconds("upgradeTimeout", "Upgrade timeout"),
-            ReplicaSetCheckTimeout: Seconds("replicaSetCheckTimeout", "Replica set check timeout"),
-            ForceRestart: Bool("forceRestart", "Force restart"),
-            ConsiderWarningAsError: Bool("considerWarningAsError", "Consider warnings as errors"),
-            MaxPercentUnhealthyDeployedApplications: Percent("maxPercentUnhealthyDeployedApplications", "Max unhealthy deployed applications"),
-            MaxPercentUnhealthyServices: Percent("maxPercentUnhealthyServices", "Max unhealthy services"),
-            MaxPercentUnhealthyPartitionsPerService: Percent("maxPercentUnhealthyPartitionsPerService", "Max unhealthy partitions per service"),
-            MaxPercentUnhealthyReplicasPerPartition: Percent("maxPercentUnhealthyReplicasPerPartition", "Max unhealthy replicas per partition"),
-            MaxPercentUnhealthyNodes: Percent("maxPercentUnhealthyNodes", "Max unhealthy nodes"),
-            MaxPercentUnhealthyApplications: Percent("maxPercentUnhealthyApplications", "Max unhealthy applications"));
+            HealthCheckWait: Seconds("healthCheckWait"),
+            HealthCheckStable: Seconds("healthCheckStable"),
+            HealthCheckRetry: Seconds("healthCheckRetry"),
+            UpgradeDomainTimeout: Seconds("upgradeDomainTimeout"),
+            UpgradeTimeout: Seconds("upgradeTimeout"),
+            ReplicaSetCheckTimeout: Seconds("replicaSetCheckTimeout"),
+            ForceRestart: Bool("forceRestart"),
+            ConsiderWarningAsError: Bool("considerWarningAsError"),
+            MaxPercentUnhealthyDeployedApplications: Percent("maxPercentUnhealthyDeployedApplications"),
+            MaxPercentUnhealthyServices: Percent("maxPercentUnhealthyServices"),
+            MaxPercentUnhealthyPartitionsPerService: Percent("maxPercentUnhealthyPartitionsPerService"),
+            MaxPercentUnhealthyReplicasPerPartition: Percent("maxPercentUnhealthyReplicasPerPartition"),
+            MaxPercentUnhealthyNodes: Percent("maxPercentUnhealthyNodes"),
+            MaxPercentUnhealthyApplications: Percent("maxPercentUnhealthyApplications"));
 
         policy.Require(monitored, cluster);
         return policy == new UpgradePolicy() ? null : policy;
     }
+
+    private static SfxException OnlyFor(string name, bool cluster) =>
+        SfxException.Invalid($"{Label(name)} only applies to {(cluster ? "application" : "cluster")} upgrades.");
+}
+
+/// <summary>A field of an upgrade policy form.</summary>
+/// <param name="Kind">"seconds" (whole), "flag" (true or false) or "percent" (0 to 100).</param>
+/// <param name="Cluster">Whether only cluster upgrades (true) or only application upgrades (false) use it; null: both.</param>
+public sealed record UpgradePolicyField(string Name, string Label, string Kind, bool? Cluster = null)
+{
+    public bool AppliesTo(bool cluster) => Cluster is not { } only || only == cluster;
 }

@@ -155,6 +155,59 @@ public sealed class CliRunTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_upgrades_an_application_with_the_policy_given()
+    {
+        var cluster = Upgradable();
+        string[] args = ["run", "application.upgrade", "fabric:/orders", "--arg", "version=2.0.0", "--arg", "policy.upgradeTimeout=3600"];
+
+        var dry = await Run(Session(cluster), [.. args, "--arg", "policy.forceRestart=yes", "--dry-run"]);
+        var run = await Run(Session(cluster), [.. args, "--arg", "policy.forceRestart=yes", "--yes"]);
+
+        Assert.Equal((0, "Upgrade fabric:/orders to 2.0.0 (monitored, roll back on failure), custom policy: dry-run. Nothing changed.\n"), (dry.Code, dry.Out));
+        Assert.Equal(0, run.Code);
+        var upgrade = (ApplicationUpgradeDescription)cluster.CallsTo("StartApplicationUpgradeAsync").Single()[1]!;
+        Assert.Equal("3600000", upgrade.MonitoringPolicy.UpgradeTimeoutInMilliseconds);
+        Assert.True(upgrade.ForceRestart);
+    }
+
+    [Theory]
+    [InlineData("Upgrade timeout must be a whole number of seconds.", "policy.upgradeTimeout=soon")]
+    [InlineData("Max unhealthy services must be a percentage from 0 to 100.", "policy.maxPercentUnhealthyServices=120")]
+    [InlineData("Timeouts and health checks only apply to monitored upgrades.", "mode=unmonitored-auto", "policy.upgradeTimeout=60")]
+    public async Task A_policy_the_upgrade_cannot_take_is_refused_by_a_dry_run(string error, params string[] given)
+    {
+        string[] args = ["run", "application.upgrade", "fabric:/orders", "--arg", "version=2.0.0", .. given.SelectMany(g => new[] { "--arg", g }), "--dry-run"];
+
+        var result = await Run(Session(Upgradable()), args);
+
+        Assert.Equal((2, $"sfx: {error}\n"), (result.Code, result.Error));
+    }
+
+    [Fact]
+    public async Task Run_upgrades_the_cluster_with_its_own_health_limits_and_refuses_an_application_s()
+    {
+        var cluster = Cluster()
+            .On("GetClusterVersionAsync", new ClusterVersion("10.0"))
+            .On("GetClusterHealthAsync", new ClusterHealth(HealthState.Ok))
+            .On("GetClusterManifestAsync", new ClusterManifest("<ClusterManifest xmlns=\"http://schemas.microsoft.com/2011/01/fabric\" Version=\"1.0\" />"))
+            .On("GetProvisionedFabricCodeVersionInfoListAsync", (IEnumerable<FabricCodeVersionInfo>)[new FabricCodeVersionInfo("10.1")])
+            .On("GetApplicationUpgradeAsync", new ApplicationUpgradeProgressInfo(upgradeState: UpgradeState.RollingForwardCompleted))
+            .On("GetClusterUpgradeProgressAsync", new ClusterUpgradeProgressObject(upgradeState: UpgradeState.RollingForwardCompleted))
+            .OnCall("StartClusterUpgradeAsync");
+
+        string[] upgrade = ["run", "cluster.upgrade", "cluster", "--arg", "codeVersion=10.1", "--yes", "--arg"];
+
+        var run = await Run(Session(cluster), [.. upgrade, "policy.maxPercentUnhealthyNodes=10"]);
+        var wrong = await Run(Session(cluster), [.. upgrade, "policy.maxPercentUnhealthyServices=10"]);
+
+        Assert.Equal((0, ""), (run.Code, run.Error));
+        var started = (StartClusterUpgradeDescription)cluster.CallsTo("StartClusterUpgradeAsync").Single()[0]!;
+        Assert.Equal(10, started.ClusterHealthPolicy.MaxPercentUnhealthyNodes);
+        Assert.Equal(2, wrong.Code);
+        Assert.StartsWith("sfx: cluster.upgrade takes no policy.maxPercentUnhealthyServices; it takes ", wrong.Error);
+    }
+
+    [Fact]
     public async Task Run_says_which_parameters_an_upgrade_drops_dry_or_not()
     {
         var cluster = Upgradable();
@@ -533,6 +586,10 @@ public sealed class CliRunTests : IDisposable
         Assert.Contains("[intent=Pause|Restart]", node.Out);
         Assert.Contains("[version=<version>] [mode=monitored-rollback|monitored-manual|unmonitored-auto|unmonitored-manual]", app.Out);
         Assert.Contains("[param.<name>=<value>]", app.Out);
+        Assert.Contains("[policy.upgradeTimeout=<seconds>]", app.Out);
+        Assert.Contains("[policy.forceRestart=true|false]", app.Out);
+        Assert.Contains("[policy.maxPercentUnhealthyServices=<percent>]", app.Out);
+        Assert.DoesNotContain("policy.maxPercentUnhealthyNodes", app.Out);
     }
 
     [Theory]

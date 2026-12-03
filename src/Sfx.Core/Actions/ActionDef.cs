@@ -6,7 +6,8 @@ namespace Sfx.Core.Actions;
 public sealed record ActionChoice(string Value, string Label, string? Hint = null);
 
 /// <param name="Kind">How the browser asks for it: text, number, choice, flag, node (a node that's up, or none to let the
-/// cluster choose), version (a provisioned version of the app's type) or parameters (the app's parameters).</param>
+/// cluster choose), version (a provisioned version of the app's type), parameters (the app's parameters), or an upgrade
+/// policy's seconds or percent.</param>
 /// <param name="Default">Initial value; for text, what's typed in already (e.g. "fabric:/").</param>
 /// <param name="Required">Has to be given: its default only starts it off.</param>
 public sealed record ActionInputDto(

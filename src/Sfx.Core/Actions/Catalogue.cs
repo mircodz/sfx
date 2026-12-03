@@ -315,6 +315,7 @@ public static class Catalogue
                 new("version", "Version", "version", Default: t["version"]),
                 new("mode", "Upgrade mode", "choice", UpgradeModes, "monitored-rollback"),
                 new("parameters", "Parameters", "parameters"),
+                .. PolicyInputs(cluster: false),
             ],
             Form: true,
             Prepare: async (s, t, i, ct) =>
@@ -410,6 +411,7 @@ public static class Catalogue
                 new("codeVersion", "Code version", "version"),
                 new("configVersion", "Config version", "version"),
                 new("mode", "Upgrade mode", "choice", UpgradeModes, "monitored-rollback"),
+                .. PolicyInputs(cluster: true),
             ],
             Form: true,
             Follow: (s, _, i, started) => async ct =>
@@ -527,6 +529,10 @@ public static class Catalogue
         .ToDictionary(kv => kv.Key[PolicyPrefix.Length..], kv => kv.Value);
 
     private const string PolicyPrefix = "policy.";
+
+    /// <summary>The policy fields the upgrade uses, as "policy.*" inputs; those left out keep the cluster's defaults.</summary>
+    private static IEnumerable<ActionInputDto> PolicyInputs(bool cluster) =>
+        UpgradePolicy.Fields.Where(f => f.AppliesTo(cluster)).Select(f => new ActionInputDto(PolicyPrefix + f.Name, f.Label, f.Kind));
 
     private static UpgradePolicy? ClusterPolicy(Args inputs) =>
         UpgradePolicy.Parse(PolicyFields(inputs), UpgradePlan.Find(inputs["mode"]).Monitored, cluster: true);
