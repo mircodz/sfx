@@ -503,6 +503,18 @@ public sealed class CliTests : IDisposable
         Assert.Equal("This context is read-only; it offers no actions.\n", readOnly.Error);
     }
 
+    [Fact]
+    public async Task Actions_asks_which_system_services_run_before_listing_what_needs_one()
+    {
+        var session = Cluster().Session(log: Path.Combine(_scratch, "actions.log"));
+
+        var result = await Run(session, "actions", "node/_Node_0");
+
+        Assert.Equal(0, result.Code);
+        Assert.Contains("node.restart", result.Out);
+        Assert.DoesNotContain("node.stop", result.Out);
+    }
+
     internal static readonly Guid PartitionId = new("11111111-1111-1111-1111-111111111111");
 
     private static readonly StatefulServicePartitionInfo Partition = new(

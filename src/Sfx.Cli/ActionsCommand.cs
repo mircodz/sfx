@@ -51,6 +51,8 @@ internal static class ActionsCommand
 
     internal static async Task<IReadOnlyList<ActionDto>> ActionsAsync(UiSession s, Entity entity, CancellationToken ct)
     {
+        // The UIs offer what needs a system service until they know; a command that runs once asks first.
+        await s.GetSystemServicesAsync(ct);
         switch (entity)
         {
             case Entity.Cluster:
