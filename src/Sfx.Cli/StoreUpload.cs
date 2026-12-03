@@ -52,7 +52,9 @@ internal static class StoreUpload
         }
         catch (Exception ex)
         {
-            return s.Finish(operation, OperationPhase.Failed, ex is SfxException ? ex.Message : $"The upload failed: {ex.GetBaseException().Message}");
+            // Logged as failed, then left to the error mapper, which knows which exit code the failure means.
+            s.Finish(operation, OperationPhase.Failed, ex is SfxException ? ex.Message : $"The upload failed: {ex.GetBaseException().Message}");
+            throw;
         }
     }
 }

@@ -567,6 +567,23 @@ public sealed class CliRunTests : IDisposable
             session.ReadLog(10).Select(e => (e.Action, e.Outcome)));
     }
 
+    [Theory]
+    [InlineData("conflict", 3, "sfx: The share is read-only.\n", "failed: The share is read-only.")]
+    [InlineData("timeout", 4, "sfx: the cluster didn't answer: ", "failed: The upload failed: ")]
+    public async Task A_failed_upload_is_logged_and_exits_with_what_its_failure_means(string failure, int code, string error, string outcome)
+    {
+        var package = Directory.CreateDirectory(Path.Combine(_scratch, "OrdersPkg"));
+        await File.WriteAllTextAsync(Path.Combine(package.FullName, "ApplicationManifest.xml"), "<ApplicationManifest />");
+        Exception thrown = failure == "conflict" ? SfxException.Conflict("The share is read-only.") : new TimeoutException("No answer.");
+        var session = Session(Store().Throws("UploadFileAsync", thrown));
+
+        var result = await Run(session, "store", "upload", package.FullName, "--yes");
+
+        Assert.Equal(code, result.Code);
+        Assert.StartsWith(error, result.Error);
+        Assert.StartsWith(outcome, session.ReadLog(1).Single().Outcome);
+    }
+
     [Fact]
     public async Task Store_upload_refuses_a_folder_named_as_a_reserved_store_path_before_anything()
     {
