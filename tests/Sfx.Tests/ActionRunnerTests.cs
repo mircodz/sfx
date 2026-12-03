@@ -120,13 +120,16 @@ public sealed class ActionRunnerTests
     {
         var session = Fast(new FakeCluster());
         var asked = 0;
-        Sfx.Core.Actions.Probe probe = _ => Task.FromResult(++asked == 2 ? throw new HttpRequestException("blip") : (OperationPhase.Running, $"Poll {asked}."));
+        var answered = "";
+        Sfx.Core.Actions.Probe probe = _ => Task.FromResult(
+            ++asked == 2 ? throw new HttpRequestException("blip") : (OperationPhase.Running, answered = $"Poll {asked}."));
 
         var (phase, detail) = await session.PollAsync(probe, TimeSpan.Zero, TimeSpan.FromMilliseconds(100), _ => { }, default);
         using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
 
+        // The blip on the second poll keeps the detail before it, however the timeout falls.
         Assert.Equal(OperationPhase.TimedOut, phase);
-        Assert.Equal($"Poll {asked}.", detail);
+        Assert.Equal(answered, detail);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => session.PollAsync(probe, TimeSpan.Zero, TimeSpan.FromMinutes(1), _ => { }, cancelled.Token));
     }
