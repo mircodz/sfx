@@ -291,24 +291,8 @@ internal static class ApiImageStore
         }
     }
 
-    /// <summary>As given, or the package's own "{type}_{version}".</summary>
-    internal static string StorePath(string? given, string fallback)
-    {
-        if (string.IsNullOrWhiteSpace(given))
-        {
-            return fallback;
-        }
-        var path = ImageStore.Normalize(given).Replace('\\', '/');
-        if (path.Length == 0 || path.Split('/').Any(part => part.Trim() is "" or "." or ".."))
-        {
-            throw SfxException.Invalid($"'{given.Trim()}' isn't a path in the image store: it can't have empty, '.' or '..' parts.");
-        }
-        if (ImageStore.IsReserved(path))
-        {
-            throw SfxException.Invalid($"{path.Split('/')[0]} is reserved for the cluster's own copies; upload somewhere else.");
-        }
-        return path;
-    }
+    /// <summary>As given, or the package's own "{type}_{version}"; refused where an upload can't go.</summary>
+    internal static string StorePath(string? given, string fallback) => ImageStore.UploadPath(string.IsNullOrWhiteSpace(given) ? fallback : given);
 
     private static void TryDelete(string folder)
     {

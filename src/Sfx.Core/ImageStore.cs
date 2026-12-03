@@ -404,7 +404,7 @@ public sealed class ImageStore(IServiceFabricClient client)
     /// </summary>
     public async Task UploadFolderAsync(string localFolder, string storePath, IProgress<UploadProgress>? progress, CancellationToken cancellationToken)
     {
-        var target = RequireUploadPath(storePath);
+        var target = UploadPath(storePath);
         var root = Path.GetFullPath(localFolder);
         if (!Directory.Exists(root))
         {
@@ -575,16 +575,17 @@ public sealed class ImageStore(IServiceFabricClient client)
         return safe.ToString();
     }
 
-    private static string RequireUploadPath(string storePath)
+    /// <summary>Where an upload to <paramref name="storePath"/> goes, refusing the root, odd parts and the reserved folders.</summary>
+    public static string UploadPath(string storePath)
     {
         var target = Normalize(storePath).Replace('\\', '/');
         if (target.Length == 0)
         {
             throw SfxException.Invalid("Choose where in the image store to upload to.");
         }
-        if (target.Split('/').Any(part => part is "" or "." or ".."))
+        if (target.Split('/').Any(part => part.Trim() is "" or "." or ".."))
         {
-            throw SfxException.Invalid($"'{storePath}' isn't a path in the image store: it can't have empty, '.' or '..' parts.");
+            throw SfxException.Invalid($"'{storePath.Trim()}' isn't a path in the image store: it can't have empty, '.' or '..' parts.");
         }
         if (IsReserved(target))
         {

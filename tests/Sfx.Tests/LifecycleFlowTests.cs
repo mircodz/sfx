@@ -375,17 +375,32 @@ public sealed class ApplicationTypeFlowTests : IDisposable
         Assert.EndsWith("\tdone", tui.Log[1]);
     }
 
+    /// <summary>Answers what the shell loads on start, so no other error can replace the one a test checks.</summary>
+    private static FakeCluster Started() => new FakeCluster()
+        .Paged<NodeInfo>("GetNodeInfoListAsync")
+        .Paged<ServiceInfo>("GetServiceInfoListAsync")
+        .On("GetClusterVersionAsync", new ClusterVersion("10.1.2"))
+        .On("GetClusterHealthAsync", new ClusterHealth(HealthState.Ok))
+        .On("GetClusterManifestAsync", new ClusterManifest("<ClusterManifest xmlns=\"http://schemas.microsoft.com/2011/01/fabric\" />"));
+
+    [Fact]
+    public async Task A_folder_upload_to_a_reserved_store_path_is_refused_before_it_is_confirmed()
+    {
+        var store = Directory.CreateDirectory(Path.Combine(_package, "Store")).FullName;
+        using var tui = new TuiHarness(Started());
+        var upload = await tui.Ui(() => tui.Shell.Views.ImageStoreRoot().Actions.Single(a => a.Id == ImageStore.UploadActionId));
+
+        await tui.Ui(() => upload.Run(store));
+
+        await tui.Message("Store is reserved for the cluster's own copies");
+        Assert.Null(await tui.Ui(() => tui.App.TopOverlay));
+        Assert.Empty(tui.Log);
+    }
+
     [Fact]
     public async Task A_package_that_cannot_be_read_is_reported()
     {
-        // Answer what the shell loads on start, so no other error can replace the one checked here.
-        var cluster = new FakeCluster()
-            .Paged<NodeInfo>("GetNodeInfoListAsync")
-            .Paged<ServiceInfo>("GetServiceInfoListAsync")
-            .On("GetClusterVersionAsync", new ClusterVersion("10.1.2"))
-            .On("GetClusterHealthAsync", new ClusterHealth(HealthState.Ok))
-            .On("GetClusterManifestAsync", new ClusterManifest("<ClusterManifest xmlns=\"http://schemas.microsoft.com/2011/01/fabric\" />"));
-        using var tui = new TuiHarness(cluster);
+        using var tui = new TuiHarness(Started());
 
         await tui.Ui(() => tui.Shell.Keymap.RunCommand("provision /nowhere/at/all/Voting.sfpkg"));
 

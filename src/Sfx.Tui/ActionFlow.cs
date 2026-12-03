@@ -425,6 +425,16 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
 
     private void ConfirmUpload(string title, string from, string folder, string to, (string Name, string Version)? provision, LocalPackage? package)
     {
+        try
+        {
+            ImageStore.UploadPath(to);
+        }
+        catch (SfxException ex)
+        {
+            package?.Dispose();
+            Dialogs.Warn(ex.Message);
+            return;
+        }
         var dialog = new ConfirmDialog($"{Context}: {title}")
         {
             Details = Facts(("From", from), ("To", $"image store › {to}")),

@@ -568,6 +568,17 @@ public sealed class CliRunTests : IDisposable
     }
 
     [Fact]
+    public async Task Store_upload_refuses_a_folder_named_as_a_reserved_store_path_before_anything()
+    {
+        var store = Directory.CreateDirectory(Path.Combine(_scratch, "Store")).FullName;
+
+        var result = await Run(Session(Store()), "store", "upload", store, "--dry-run");
+
+        Assert.Equal((2, "sfx: Store is reserved for the cluster's own copies; upload somewhere else.\n"), (result.Code, result.Error));
+        Assert.False(result.Connected);
+    }
+
+    [Fact]
     public async Task Store_rm_is_run_store_delete()
     {
         var result = await Run(Session(Deletable()), "store", "rm", "Logs", "--yes", "-o", "json");
