@@ -34,15 +34,7 @@ public static class Targets
             StatelessServiceDescription l => (Text(l.InstanceCount), ""),
             _ => ("", ""),
         };
-        return new()
-        {
-            ["serviceId"] = serviceId,
-            ["applicationId"] = applicationId,
-            ["name"] = name,
-            ["kind"] = kind,
-            ["count"] = count,
-            ["min"] = min,
-        };
+        return new() { ["serviceId"] = serviceId, ["applicationId"] = applicationId, ["name"] = name, ["kind"] = kind, ["count"] = count, ["min"] = min };
     }
 
     public static Dictionary<string, string> Partition(string partitionId, string serviceId) =>

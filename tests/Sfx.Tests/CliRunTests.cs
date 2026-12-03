@@ -322,9 +322,7 @@ public sealed class CliRunTests : IDisposable
 
         Assert.Equal((0, ""), (result.Code, result.Error));
         var json = JsonNode.Parse(result.Out)!.AsObject();
-        Assert.Equal(
-            ["action", "entity", "context", "description", "state", "detail", "started", "finished"],
-            json.Select(p => p.Key));
+        Assert.Equal(["action", "entity", "context", "description", "state", "detail", "started", "finished"], json.Select(p => p.Key));
         Assert.Equal("node.deactivate", (string?)json["action"]);
         Assert.Equal("node/_Node_0", (string?)json["entity"]);
         Assert.Equal("done", (string?)json["state"]);

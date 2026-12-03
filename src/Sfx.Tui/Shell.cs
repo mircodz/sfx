@@ -84,13 +84,7 @@ internal sealed partial class Shell
             Completion = new KeymapCompletionSource(_keymap) { Arguments = Arguments },
             OnSubmit = RunCommand,
         };
-        _filter = new CommandMode("/")
-        {
-            History = history.For('/'),
-            OnChange = SetFilter,
-            OnSubmit = SetFilter,
-            OnCancel = () => SetFilter(""),
-        };
+        _filter = new CommandMode("/") { History = history.For('/'), OnChange = SetFilter, OnSubmit = SetFilter, OnCancel = () => SetFilter("") };
 
         var status = _line.Status;
         status.Keymap = _keymap;

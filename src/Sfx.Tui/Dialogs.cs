@@ -123,12 +123,6 @@ internal sealed class Dialogs(App app, Prompt line)
         var panel = new Panel(viewer, " last error · esc closes ") { BorderStyle = BorderStyle.Rounded };
         var width = Math.Max(40, app.Size.Width * 70 / 100);
         var lines = error.Text.Split('\n').Sum(line => Math.Max(1, (line.Length + width - 5) / Math.Max(1, width - 4))) + 2;
-        app.PushOverlay(new Overlay(panel)
-        {
-            Width = width,
-            Height = Math.Min(lines + 2, Math.Max(5, app.Size.Height - 4)),
-            Modal = true,
-            ScrimOpacity = 0.4,
-        });
+        app.PushOverlay(new Overlay(panel) { Width = width, Height = Math.Min(lines + 2, Math.Max(5, app.Size.Height - 4)), Modal = true, ScrimOpacity = 0.4 });
     }
 }

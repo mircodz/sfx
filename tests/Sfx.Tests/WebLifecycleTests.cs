@@ -101,7 +101,10 @@ public sealed class WebLifecycleTests : IDisposable
     [Fact]
     public void An_application_offers_creating_a_service_of_its_types()
     {
-        var create = WebActions.For(Session(), "application", Application("CounterType=Stateful\nWebType=Stateless")).Single(a => a.Id == "application.create-service");
+        var create = WebActions.For(
+            Session(),
+            "application",
+            Application("CounterType=Stateful\nWebType=Stateless")).Single(a => a.Id == "application.create-service");
 
         Assert.True(create.Form);
         var inputs = create.Inputs.ToDictionary(i => i.Name);

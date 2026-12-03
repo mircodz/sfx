@@ -180,13 +180,7 @@ internal static class ApiReads
             WebActions.For(s, "replica", Targets.Replica(partition.Id.ToString(), r, svc.Id, svc.Kind)))).ToList();
 
         var target = Targets.Partition(partition.Id.ToString(), svc.Id);
-        return new PartitionDetailDto(
-            Dto.Partition(partition),
-            svc,
-            Dto.Health(await health),
-            metrics,
-            replicaDtos,
-            WebActions.For(s, "partition", target));
+        return new PartitionDetailDto(Dto.Partition(partition), svc, Dto.Health(await health), metrics, replicaDtos, WebActions.For(s, "partition", target));
     }
 
     /// <summary>The ones needing attention first, then the latest.</summary>

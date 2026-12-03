@@ -73,10 +73,10 @@ public sealed partial class Views(ActionSession session, IActionHost host)
 
     public IResourceView Replicas(ServiceRow service, PartitionRow partition) =>
         new ResourceView<ReplicaRow>(
-                "replicas",
-                partition.Id.ToString(),
-                ct => session.Queries.GetReplicasAsync(partition.Id, ct),
-                r => r.Id) { Empty = "no replicas" }
+            "replicas",
+            partition.Id.ToString(),
+            ct => session.Queries.GetReplicasAsync(partition.Id, ct),
+            r => r.Id) { Empty = "no replicas" }
             .HighlightingChanges()
             .Describing(replica => DescribeReplica(service, partition, replica))
             .Acting(ReplicaActions(service, partition))

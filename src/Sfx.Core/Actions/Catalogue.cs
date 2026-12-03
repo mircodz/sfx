@@ -550,11 +550,7 @@ public static class Catalogue
     /// replicas or instances ready. A big service costs a call per partition, so it's recounted every partitions/100 seconds
     /// (at least every <see cref="ActionSession.PollInterval"/>); polls in between get the last count.
     /// </summary>
-    public static Probe Placed(
-        ActionSession s,
-        string serviceId,
-        string? partitionId,
-        Func<CancellationToken, Task<(int Count, bool Stateful)>> requested)
+    public static Probe Placed(ActionSession s, string serviceId, string? partitionId, Func<CancellationToken, Task<(int Count, bool Stateful)>> requested)
     {
         (OperationPhase Phase, string Detail)? last = null;
         var next = DateTime.MinValue;
