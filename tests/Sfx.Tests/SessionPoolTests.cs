@@ -1,0 +1,248 @@
+using System.Net;
+using Microsoft.ServiceFabric.Client.Exceptions;
+using Microsoft.ServiceFabric.Common;
+using Microsoft.ServiceFabric.Common.Exceptions;
+using Sfx.Core;
+using Sfx.Core.Auth;
+
+namespace Sfx.Tests;
+
+public class SessionPoolTests
+{
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
+
+    private readonly StubGateway _gateway = new();
+    private readonly Clock _clock = new();
+    private readonly SessionPool _pool;
+
+    public SessionPoolTests() => _pool = new SessionPool(new ClusterConnector([.. BuiltInAuth.Providers, _gateway]), _clock);
+
+    private static ClusterContext Context(string name, bool readOnly = false) =>
+        new(name, $"http://{name}:19080", [], new AuthOptions(), readOnly);
+
+    private Task<ClusterSession> Get(ClusterContext context) => _pool.GetAsync(context, _ => Task.CompletedTask, CancellationToken.None);
+
+    private Task<ClusterSession> Get(string name) => Get(Context(name));
+
+    private StubGateway.Connection Connection(int index) => _gateway.Connections[index];
+
+    [Fact]
+    public async Task Switching_back_reuses_the_session_without_signing_in_again()
+    {
+        var dev = await Get("dev");
+        await Get("prod");
+
+        var again = Get("dev");
+
+        Assert.True(again.IsCompletedSuccessfully);
+        Assert.Same(dev, await again);
+        Assert.Equal(2, _gateway.Connections.Count);
+    }
+
+    [Fact]
+    public async Task An_edited_context_connects_again_and_its_old_session_is_disposed()
+    {
+        var dev = await Get("dev");
+        await Get("prod");
+
+        var edited = await Get(Context("dev") with { Endpoint = "http://dev2:19080" });
+
+        Assert.NotSame(dev, edited);
+        await Connection(0).Disposed.WaitAsync(Patience);
+        Assert.NotSame(edited, await Get(Context("dev", readOnly: true) with { Endpoint = "http://dev2:19080" }));
+        Assert.Equal(4, _gateway.Connections.Count);
+    }
+
+    [Fact]
+    public void The_fingerprint_ignores_the_order_of_options_but_not_their_values()
+    {
+        static ClusterContext With(params (string Key, string Value)[] options)
+        {
+            var auth = new AuthOptions();
+            foreach (var (key, value) in options)
+            {
+                auth.Add(key, value);
+            }
+            return new ClusterContext("prod", "prod", ["cert"], auth);
+        }
+
+        var fingerprint = SessionPool.Fingerprint(With(("cert-thumbprint", "AB"), ("server-cert-thumbprint", "1"), ("server-cert-thumbprint", "2")));
+
+        Assert.Equal(fingerprint, SessionPool.Fingerprint(With(("server-cert-thumbprint", "2"), ("Server-Cert-Thumbprint", "1"), ("cert-thumbprint", "AB"))));
+        Assert.NotEqual(
+            fingerprint,
+            SessionPool.Fingerprint(With(("cert-thumbprint", "AC"), ("server-cert-thumbprint", "1"), ("server-cert-thumbprint", "2"))));
+        Assert.NotEqual(fingerprint, SessionPool.Fingerprint(With(("cert-thumbprint", "AB"), ("server-cert-thumbprint", "1"))));
+        Assert.NotEqual(fingerprint, SessionPool.Fingerprint(With(("cert-thumbprint", "AB")) with { Auth = ["cert", "none"] }));
+    }
+
+    [Fact]
+    public async Task Past_capacity_the_least_recently_used_session_is_disposed()
+    {
+        for (var i = 0; i <= SessionPool.Capacity; i++)
+        {
+            await Get($"c{i}");
+            _clock.Now += TimeSpan.FromMinutes(1);
+        }
+
+        await Connection(0).Disposed.WaitAsync(Patience);
+        // The rest are kept: switching through them all connects nothing new.
+        for (var i = 1; i <= SessionPool.Capacity; i++)
+        {
+            Assert.True(Get($"c{i}").IsCompletedSuccessfully);
+        }
+        Assert.Equal(SessionPool.Capacity + 1, _gateway.Connections.Count);
+        Assert.All(_gateway.Connections.Skip(1), c => Assert.False(c.IsDisposed));
+    }
+
+    [Fact]
+    public async Task A_session_unused_for_the_idle_time_is_disposed()
+    {
+        await Get("dev");
+        await Get("prod");
+        _clock.Now += SessionPool.IdleTime;
+
+        await Get("dev");
+
+        await Connection(0).Disposed.WaitAsync(Patience);
+        Assert.Equal(3, _gateway.Connections.Count);
+    }
+
+    [Fact]
+    public async Task The_session_in_use_does_not_expire()
+    {
+        var dev = await Get("dev");
+        _clock.Now += 2 * SessionPool.IdleTime;
+        await Get("prod");
+        _clock.Now += SessionPool.IdleTime / 2;
+
+        Assert.Same(dev, await Get("dev"));
+        Assert.Equal(2, _gateway.Connections.Count);
+    }
+
+    [Fact]
+    public async Task Asking_twice_while_connecting_connects_once()
+    {
+        var open = new TaskCompletionSource();
+        _gateway.Open = open.Task;
+
+        var first = Get("dev");
+        var second = Get("dev");
+        open.SetResult();
+
+        Assert.Same(await first, await second);
+        Assert.Single(_gateway.Connections);
+    }
+
+    [Fact]
+    public async Task A_connect_nobody_waits_for_any_more_stops()
+    {
+        _gateway.Open = new TaskCompletionSource().Task;
+        using var cancel = new CancellationTokenSource();
+        var get = _pool.GetAsync(Context("dev"), _ => Task.CompletedTask, cancel.Token);
+
+        await cancel.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => get);
+        await Connection(0).Disposed.WaitAsync(Patience);
+    }
+
+    [Fact]
+    public async Task A_failed_connect_is_not_kept()
+    {
+        _gateway.Status = HttpStatusCode.ServiceUnavailable;
+        await Assert.ThrowsAnyAsync<Exception>(() => Get("dev"));
+
+        _gateway.Status = HttpStatusCode.OK;
+        await Get("dev");
+
+        Assert.Equal(2, _gateway.Connections.Count);
+        Assert.True(Connection(0).IsDisposed);
+    }
+
+    [Fact]
+    public async Task A_reused_session_the_cluster_turns_down_is_evicted_and_reported()
+    {
+        var lost = new TaskCompletionSource<(ClusterSession, Exception)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pool.Lost += (session, ex) => lost.TrySetResult((session, ex));
+        var dev = await Get("dev");
+        await Get("prod");
+        _gateway.Status = HttpStatusCode.Forbidden;
+
+        Assert.Same(dev, await Get("dev"));
+
+        var (session, ex) = await lost.Task.WaitAsync(Patience);
+        Assert.Same(dev, session);
+        Assert.Contains("GET /$/GetClusterVersion", Connection(0).Requests);
+        // Still in use, so disposed only once left; then switching back connects again.
+        Assert.False(Connection(0).IsDisposed);
+        _gateway.Status = HttpStatusCode.OK;
+        await Get("prod");
+        await Connection(0).Disposed.WaitAsync(Patience);
+        Assert.NotSame(dev, await Get("dev"));
+        Assert.Equal(3, _gateway.Connections.Count);
+    }
+
+    [Theory]
+    [InlineData(true, "refused")]
+    [InlineData(true, "credentials")]
+    [InlineData(true, "forbidden")]
+    [InlineData(false, "timeout")]
+    [InlineData(false, "fabric timeout")]
+    public void The_check_evicts_only_for_failures_asking_again_wont_fix(bool gone, string failure)
+    {
+        Exception ex = failure switch
+        {
+            "refused" => new ServiceFabricRequestException("Connection refused", new HttpRequestException("Connection refused")),
+            "credentials" => new InvalidCredentialsException("Client credentials are invalid."),
+            "forbidden" => new ServiceFabricException("No meaningful error response. Response Error Code Forbidden", FabricErrorCodes.UNKNOWN, false),
+            "timeout" => new TaskCanceledException(),
+            _ => new ServiceFabricException("timed out", FabricErrorCodes.FABRIC_E_TIMEOUT, false),
+        };
+
+        Assert.Equal(gone, SessionPool.Gone(ex));
+    }
+
+    [Fact]
+    public async Task An_evicted_session_is_disposed_and_connects_again()
+    {
+        var dev = await Get("dev");
+        await Get("prod");
+
+        _pool.Evict(dev);
+
+        await Connection(0).Disposed.WaitAsync(Patience);
+        Assert.NotSame(dev, await Get("dev"));
+    }
+
+    [Fact]
+    public async Task The_session_in_use_is_disposed_once_left_when_evicted()
+    {
+        var dev = await Get("dev");
+
+        _pool.Evict(dev);
+        Assert.False(Connection(0).IsDisposed);
+        await Get("prod");
+
+        await Connection(0).Disposed.WaitAsync(Patience);
+        Assert.NotSame(dev, await Get("dev"));
+    }
+
+    [Fact]
+    public async Task Disposing_the_pool_disposes_every_session()
+    {
+        await Get("dev");
+        await Get("prod");
+
+        _pool.Dispose();
+
+        await Task.WhenAll(_gateway.Connections.Select(c => c.Disposed)).WaitAsync(Patience);
+    }
+}
