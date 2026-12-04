@@ -9,7 +9,7 @@ namespace Sfx.Core.Auth;
 /// Microsoft Entra ID (Azure AD) sign-in using the device code flow, which needs no browser redirect. Not
 /// <paramref name="interactive"/>, it only signs in silently.
 /// </summary>
-public sealed class AadAuth(ServerIdentity server, Func<string, Task> notify, bool interactive = true) : IClusterAuth
+public sealed class AadAuth(ServerIdentity server, Func<string, Task> notify, bool interactive = true) : IClusterAuth, IDisposable
 {
     private readonly SemaphoreSlim _lock = new(1, 1);
     private IPublicClientApplication? _app;
@@ -17,6 +17,8 @@ public sealed class AadAuth(ServerIdentity server, Func<string, Task> notify, bo
     public ServiceFabricClientBuilder Configure(ServiceFabricClientBuilder builder) =>
         builder.UseAzureActiveDirectorySecurity(_ => Task.FromResult<SecuritySettings>(
             new AzureActiveDirectorySecuritySettings(GetTokenAsync, server.ToRemoteSettings())));
+
+    public void Dispose() => _lock.Dispose();
 
     internal async Task<string> GetTokenAsync(AadMetadata metadata, CancellationToken cancellationToken)
     {

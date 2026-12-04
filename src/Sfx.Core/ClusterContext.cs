@@ -1,3 +1,4 @@
+using Microsoft.ServiceFabric.Client;
 using Sfx.Core.Auth;
 
 namespace Sfx.Core;
@@ -16,7 +17,37 @@ public sealed record ClusterContext(
     bool Power = false,
     string? Folder = null);
 
-public sealed record ClusterSession(ClusterContext Context, Uri Endpoint, ClusterQueries Queries);
+/// <summary>A connected cluster. Disposing it disposes its client and each of its auth methods that is disposable.</summary>
+/// <param name="auth">What the client was configured with.</param>
+public sealed class ClusterSession(ClusterContext context, Uri endpoint, ClusterQueries queries, IReadOnlyList<IClusterAuth>? auth = null) : IAsyncDisposable
+{
+    private int _disposed;
+
+    public ClusterContext Context => context;
+
+    public Uri Endpoint => endpoint;
+
+    public ClusterQueries Queries => queries;
+
+    public ValueTask DisposeAsync() =>
+        Interlocked.Exchange(ref _disposed, 1) == 0 ? CloseAsync(queries.Client, auth ?? []) : ValueTask.CompletedTask;
+
+    internal static async ValueTask CloseAsync(IServiceFabricClient? client, IReadOnlyList<IClusterAuth> auth)
+    {
+        client?.Dispose();
+        foreach (var method in auth)
+        {
+            if (method is IAsyncDisposable disposable)
+            {
+                await disposable.DisposeAsync();
+            }
+            else
+            {
+                (method as IDisposable)?.Dispose();
+            }
+        }
+    }
+}
 
 /// <summary>Turns a <see cref="ClusterContext"/> into a connected session using the registered auth methods.</summary>
 public sealed class ClusterConnector
@@ -60,13 +91,22 @@ public sealed class ClusterConnector
     {
         var providers = Resolve(context);
         var endpoint = ClusterEndpoint.Parse(context.Endpoint, providers.Any(p => p.RequiresTls));
-        var auth = new AuthContext(context.Options, notify, interactive);
-        var connection = new ClusterConnection(endpoint, providers.Select(p => p.Create(auth)).ToList());
-
-        var queries = new ClusterQueries(await ClusterClientFactory.CreateAsync(connection, cancellationToken));
-        // One real call, so auth and network errors surface here rather than on the first screen.
-        await queries.GetNodesAsync(cancellationToken);
-        return new ClusterSession(context, endpoint, queries);
+        var signIn = new AuthContext(context.Options, notify, interactive);
+        var auth = providers.Select(p => p.Create(signIn)).ToList();
+        IServiceFabricClient? client = null;
+        try
+        {
+            client = await ClusterClientFactory.CreateAsync(new ClusterConnection(endpoint, auth), cancellationToken);
+            var queries = new ClusterQueries(client);
+            // One real call, so auth and network errors surface here rather than on the first screen.
+            await queries.GetNodesAsync(cancellationToken);
+            return new ClusterSession(context, endpoint, queries, auth);
+        }
+        catch
+        {
+            await ClusterSession.CloseAsync(client, auth);
+            throw;
+        }
     }
 
     /// <summary>

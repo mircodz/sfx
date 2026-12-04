@@ -33,17 +33,15 @@ public sealed class ShellSessionTests : IDisposable
 
     private string LogPath => Path.Combine(_dir, "actions.log");
 
-    private ClusterSession Session(string name, FakeCluster? cluster = null)
+    private ClusterSession Session(string name, FakeCluster? cluster = null, bool readOnly = false)
     {
-        var context = _store.Find(name)!;
+        var context = _store.Find(name)! with { ReadOnly = readOnly };
         return new(context, new Uri(context.Endpoint), new ClusterQueries(cluster?.Client!));
     }
 
     private Shell Shell(bool readOnly = false, FakeCluster? cluster = null)
     {
-        var session = Session("dev", cluster);
-        session = session with { Context = session.Context with { ReadOnly = readOnly } };
-        return new Shell(_app, session, new ClusterConnector(BuiltInAuth.Providers), _store, TimeSpan.Zero, readOnly);
+        return new Shell(_app, Session("dev", cluster, readOnly), new ClusterConnector(BuiltInAuth.Providers), _store, TimeSpan.Zero, readOnly);
     }
 
     /// <summary>Starts resetting the partition's load and returns its confirmation, which has opened.</summary>

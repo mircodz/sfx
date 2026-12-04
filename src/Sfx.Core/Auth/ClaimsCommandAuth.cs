@@ -116,7 +116,7 @@ public sealed class TokenCommand(string fileName, IReadOnlyList<string> argument
 /// it into a token. Tokens are reused for <see cref="TokenLifetime"/>; with <paramref name="interactive"/> the first
 /// sign-in may prompt, later ones are silent and fall back to prompting if that fails.
 /// </summary>
-public sealed class ClaimsCommandAuth(ServerIdentity server, TokenCommand command, bool interactive, Func<string, Task> notify) : IClusterAuth
+public sealed class ClaimsCommandAuth(ServerIdentity server, TokenCommand command, bool interactive, Func<string, Task> notify) : IClusterAuth, IDisposable
 {
     public static readonly TimeSpan TokenLifetime = TimeSpan.FromMinutes(50);
 
@@ -128,6 +128,8 @@ public sealed class ClaimsCommandAuth(ServerIdentity server, TokenCommand comman
 
     public ServiceFabricClientBuilder Configure(ServiceFabricClientBuilder builder) =>
         builder.UseClaimsSecurity(_ => Task.FromResult<SecuritySettings>(new DstsClaimsSecuritySettings(GetTokenAsync, server.ToRemoteSettings())));
+
+    public void Dispose() => _lock.Dispose();
 
     internal async Task<string> GetTokenAsync(TokenServiceMetadata metadata, CancellationToken cancellationToken)
     {
