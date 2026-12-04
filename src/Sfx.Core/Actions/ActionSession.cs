@@ -205,13 +205,14 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
     {
         Changed();
         var finished = operation with { Phase = phase, Detail = detail, Finished = DateTime.UtcNow, Progress = null };
-        Update(finished.Id, phase, detail, finished.Finished);
+        // Logged before it shows as finished, so whoever waits on it (a batch's next step) finds it recorded.
         TryLog(operation.Description, phase switch
         {
             OperationPhase.Done => "done",
             OperationPhase.TimedOut => ActionLogEntry.StoppedWatching,
             _ => $"failed: {detail}",
         });
+        Update(finished.Id, phase, detail, finished.Finished);
         return finished;
     }
 
