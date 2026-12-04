@@ -211,7 +211,7 @@ public class UiHostTests
         var (host, pool) = await Pooled(gateway);
         var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pool.Lost += (_, _) => lost.TrySetResult();
-        gateway.Status = HttpStatusCode.Forbidden;
+        gateway.Status = _ => HttpStatusCode.Forbidden;
 
         host.Switch("prod-weu");
         await lost.Task.WaitAsync(TimeSpan.FromSeconds(10));

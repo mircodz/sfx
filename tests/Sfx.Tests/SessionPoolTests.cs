@@ -157,10 +157,10 @@ public class SessionPoolTests
     [Fact]
     public async Task A_failed_connect_is_not_kept()
     {
-        _gateway.Status = HttpStatusCode.ServiceUnavailable;
+        _gateway.Status = _ => HttpStatusCode.ServiceUnavailable;
         await Assert.ThrowsAnyAsync<Exception>(() => Get("dev"));
 
-        _gateway.Status = HttpStatusCode.OK;
+        _gateway.Status = _ => HttpStatusCode.OK;
         await Get("dev");
 
         Assert.Equal(2, _gateway.Connections.Count);
@@ -174,7 +174,7 @@ public class SessionPoolTests
         _pool.Lost += (session, ex) => lost.TrySetResult((session, ex));
         var dev = await Get("dev");
         await Get("prod");
-        _gateway.Status = HttpStatusCode.Forbidden;
+        _gateway.Status = _ => HttpStatusCode.Forbidden;
 
         Assert.Same(dev, await Get("dev"));
 
@@ -183,7 +183,7 @@ public class SessionPoolTests
         Assert.Contains("GET /$/GetClusterVersion", Connection(0).Requests);
         // Still in use, so disposed only once left; then switching back connects again.
         Assert.False(Connection(0).IsDisposed);
-        _gateway.Status = HttpStatusCode.OK;
+        _gateway.Status = _ => HttpStatusCode.OK;
         await Get("prod");
         await Connection(0).Disposed.WaitAsync(Patience);
         Assert.NotSame(dev, await Get("dev"));

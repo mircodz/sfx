@@ -133,7 +133,7 @@ public static class SfxHost
 
         using var screen = terminal ?? new AnsiTerminal();
         using var app = new App(screen);
-        var shell = new Shell(app, session, connector, store, options.RefreshInterval, options.ReadOnly);
+        var shell = new Shell(app, session, pool, store, options.RefreshInterval, options.ReadOnly);
         notify = shell.NotifyAsync;
         await app.RunAsync(CancellationToken.None);
         return 0;

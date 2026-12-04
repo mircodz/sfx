@@ -1,3 +1,4 @@
+using System.Net;
 using Cellar.Widgets;
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
@@ -41,7 +42,13 @@ public sealed class ShellSessionTests : IDisposable
 
     private Shell Shell(bool readOnly = false, FakeCluster? cluster = null)
     {
-        return new Shell(_app, Session("dev", cluster, readOnly), new ClusterConnector(BuiltInAuth.Providers), _store, TimeSpan.Zero, readOnly);
+        return new Shell(
+            _app,
+            Session("dev", cluster, readOnly),
+            new SessionPool(new ClusterConnector(BuiltInAuth.Providers)),
+            _store,
+            TimeSpan.Zero,
+            readOnly);
     }
 
     /// <summary>Starts resetting the partition's load and returns its confirmation, which has opened.</summary>
@@ -102,7 +109,7 @@ public sealed class ShellSessionTests : IDisposable
         var shell = Shell(cluster: dev);
         var dialog = ResetLoad(shell);
 
-        shell.Use(Session("prod", prod));
+        shell.Use(Session("prod", prod), power: false);
         Assert.True(dialog.Confirm());
 
         Assert.Equal("You switched to prod; this was for dev. Nothing was done.", shell.Message);
@@ -120,7 +127,7 @@ public sealed class ShellSessionTests : IDisposable
         Assert.True(ResetLoad(shell).Confirm());
         await Until(() => dev.CallsTo("ResetPartitionLoadAsync").Count == 1);
 
-        shell.Use(Session("prod", new FakeCluster()));
+        shell.Use(Session("prod", new FakeCluster()), power: false);
         gate.Set();
         await Until(() => File.Exists(LogPath) && File.ReadAllText(LogPath).Length > 0);
 
@@ -128,5 +135,130 @@ public sealed class ShellSessionTests : IDisposable
         Assert.Contains("dev", line);
         Assert.Contains("127.0.0.1:1", line);
         Assert.DoesNotContain("prod", line);
+    }
+
+    /// <summary>A shell on dev whose pool keeps a connection to dev and to prod, both through <paramref name="gateway"/>.</summary>
+    private async Task<Shell> Pooled(StubGateway gateway, bool readOnly = false)
+    {
+        var pool = new SessionPool(new ClusterConnector([.. BuiltInAuth.Providers, gateway]));
+        Task<ClusterSession> Connect(string name) =>
+            pool.GetAsync(_store.Find(name)! with { ReadOnly = readOnly }, _ => Task.CompletedTask, CancellationToken.None);
+        await Connect("prod");
+        return new Shell(_app, await Connect("dev"), pool, _store, TimeSpan.Zero, readOnly);
+    }
+
+    [Fact]
+    public async Task Switching_to_a_kept_connection_is_immediate()
+    {
+        var gateway = new StubGateway();
+        var shell = await Pooled(gateway);
+
+        Assert.True(shell.Keymap.RunCommand("ctx prod"));
+        Assert.Equal("prod", _store.Active);
+        Assert.True(shell.Keymap.RunCommand("ctx dev"));
+
+        Assert.Equal("dev", _store.Active);
+        Assert.Null(shell.Message);
+        Assert.Equal(2, gateway.Connections.Count);
+    }
+
+    [Fact]
+    public async Task Confirming_after_switching_away_does_nothing_even_on_a_kept_connection()
+    {
+        var gateway = new StubGateway();
+        var shell = await Pooled(gateway);
+        var dialog = ResetLoad(shell);
+
+        shell.Keymap.RunCommand("ctx prod");
+        Assert.True(dialog.Confirm());
+
+        Assert.Equal("You switched to prod; this was for dev. Nothing was done.", shell.Message);
+        Assert.All(gateway.Connections, c => Assert.DoesNotContain(c.Requests, r => r.StartsWith("POST", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Confirming_after_switching_away_and_back_runs_on_the_same_connection()
+    {
+        var gateway = new StubGateway();
+        var shell = await Pooled(gateway);
+        var dialog = ResetLoad(shell);
+
+        shell.Keymap.RunCommand("ctx prod");
+        shell.Keymap.RunCommand("ctx dev");
+        Assert.True(dialog.Confirm());
+
+        var dev = gateway.Connections[1];
+        await Until(() => dev.Requests.Any(r => r.EndsWith("/$/ResetLoad", StringComparison.Ordinal)));
+        Assert.DoesNotContain(gateway.Connections[0].Requests, r => r.StartsWith("POST", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Power_goes_back_to_the_saved_setting_on_every_switch()
+    {
+        var shell = await Pooled(new StubGateway());
+        shell.Keymap.RunCommand("ctx prod");
+        Assert.True(shell.Power);
+        shell.Keymap.RunCommand("power");
+
+        shell.Keymap.RunCommand("ctx dev");
+        Assert.False(shell.Power);
+        shell.Keymap.RunCommand("ctx prod");
+
+        Assert.True(shell.Power);
+    }
+
+    [Fact]
+    public async Task Readonly_on_the_command_line_holds_for_a_kept_connection()
+    {
+        var gateway = new StubGateway();
+        var shell = await Pooled(gateway, readOnly: true);
+
+        shell.Keymap.RunCommand("ctx prod");
+
+        Assert.Equal("prod", _store.Active);
+        Assert.False(shell.Power);
+        Assert.Equal(2, gateway.Connections.Count);
+        shell.Views.PartitionActions(Service).Single(a => a.Id == "partition.reset-load").Run(Partition);
+        Assert.Equal("prod is read-only", shell.Message);
+    }
+
+    /// <summary>The terminal UI with its loop running, on dev through a pool whose connections go through <paramref name="gateway"/>.</summary>
+    private static async Task<TuiHarness> Running(StubGateway gateway)
+    {
+        var pool = new SessionPool(new ClusterConnector([.. BuiltInAuth.Providers, gateway]));
+        var dev = await pool.GetAsync(new ClusterContext("dev", "http://dev:19080", [], new AuthOptions()), _ => Task.CompletedTask, CancellationToken.None);
+        return new TuiHarness((app, store) =>
+        {
+            store.Set(dev.Context);
+            store.Set(new ClusterContext("test", "http://test:19080", [], new AuthOptions()));
+            return new Shell(app, dev, pool, store, TimeSpan.Zero);
+        });
+    }
+
+    [Fact]
+    public async Task A_switch_to_a_kept_connection_while_connecting_elsewhere_stops_saying_connecting()
+    {
+        var gateway = new StubGateway();
+        using var tui = await Running(gateway);
+        gateway.Open = new TaskCompletionSource().Task;
+        await tui.Ui(() => tui.Shell.Keymap.RunCommand("ctx test"));
+        await tui.Message("connecting to test…");
+
+        await tui.Ui(() => tui.Shell.Keymap.RunCommand("ctx dev"));
+
+        await tui.Until(() => tui.Shell.Message is null, "no message");
+    }
+
+    [Fact]
+    public async Task A_kept_connection_the_cluster_turns_down_is_reported()
+    {
+        var gateway = new StubGateway();
+        using var tui = await Running(gateway);
+        // Only the check, so the page doesn't say so first.
+        gateway.Status = path => path == "/$/GetClusterVersion" ? HttpStatusCode.Forbidden : HttpStatusCode.OK;
+
+        await tui.Ui(() => tui.Shell.Keymap.RunCommand("ctx dev"));
+
+        Assert.EndsWith("Switch to it again to reconnect.", await tui.Message("Lost dev: "));
     }
 }

@@ -22,8 +22,8 @@ internal sealed class StubGateway(string name = "none") : IClusterAuthProvider
 
     public IReadOnlyList<AuthOptionInfo> Options => [];
 
-    /// <summary>What every request is answered with, e.g. Forbidden once the credentials are turned down.</summary>
-    public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
+    /// <summary>The status a request to a path is answered with, e.g. Forbidden once the credentials are turned down.</summary>
+    public Func<string, HttpStatusCode> Status { get; set; } = _ => HttpStatusCode.OK;
 
     /// <summary>Answers wait for it.</summary>
     public Task Open { get; set; } = Task.CompletedTask;
@@ -92,7 +92,7 @@ internal sealed class StubGateway(string name = "none") : IClusterAuthProvider
                 "/$/GetClusterVersion" => """{"Version":"10.1"}""",
                 _ => "{}",
             };
-            var status = gateway.Status;
+            var status = gateway.Status(path);
             return new HttpResponseMessage(status) { Content = new StringContent(status == HttpStatusCode.OK ? body : "", Encoding.UTF8, "application/json") };
         }
 

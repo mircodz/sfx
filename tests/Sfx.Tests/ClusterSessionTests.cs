@@ -25,7 +25,7 @@ public class ClusterSessionTests
     [Fact]
     public async Task A_failed_connect_disposes_what_it_made()
     {
-        var gateway = new StubGateway { Status = HttpStatusCode.Forbidden };
+        var gateway = new StubGateway { Status = _ => HttpStatusCode.Forbidden };
 
         await Assert.ThrowsAnyAsync<Exception>(() => new ClusterConnector([gateway]).ConnectAsync(Dev, _ => Task.CompletedTask, CancellationToken.None));
 

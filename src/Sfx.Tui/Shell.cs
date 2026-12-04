@@ -25,7 +25,7 @@ internal sealed partial class Shell
     private static readonly TimeSpan SummaryEvery = TimeSpan.FromSeconds(3);
 
     private readonly App _app;
-    private readonly ClusterConnector _connector;
+    private readonly SessionPool _pool;
     private readonly ContextStore _store;
     private readonly Navigator _navigator = new() { BackKey = Key.Backspace };
     private readonly Switcher _main = new();
@@ -59,16 +59,17 @@ internal sealed partial class Shell
     private bool _summaryLoading;
 
     /// <param name="readOnly"><c>--readonly</c>: every context connected to in this run is read-only.</param>
-    public Shell(App app, ClusterSession session, ClusterConnector connector, ContextStore store, TimeSpan refreshInterval, bool readOnly = false)
+    public Shell(App app, ClusterSession session, SessionPool pool, ContextStore store, TimeSpan refreshInterval, bool readOnly = false)
     {
         _app = app;
         _readOnly = readOnly;
-        _connector = connector;
+        _pool = pool;
         _store = store;
         _log = new ActionLog(SfxHost.ActionLogPath(store));
         _dialogs = new Dialogs(app, _line);
         _finder = new Finder(app, _dialogs);
-        Attach(session);
+        Attach(session, session.Context.Power);
+        pool.Lost += (cluster, ex) => Post(() => OnLost(cluster, ex));
         _activity = new SessionActivity(_log);
         _contexts = Views.Contexts(store, () => _session.Context.Name, Connect, Resolve);
         _contexts.Reload = Refresh;
