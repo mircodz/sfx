@@ -256,14 +256,22 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
 
     private async Task<(OperationPhase, string)> SettleAsync(Operation operation, Probe probe, TimeSpan limit)
     {
-        // Not tied to any request: the operation outlives the one that started it.
-        var (phase, detail) = await PollAsync(probe, FirstPoll, limit, d => Update(operation.Id, OperationPhase.Running, d, finished: null), default);
-        return phase == OperationPhase.TimedOut ? (phase, $"Didn't finish within {Within(limit)}; check the cluster.") : (phase, detail);
+        try
+        {
+            // Not tied to any request: the operation outlives the one that started it.
+            var (phase, detail) = await PollAsync(probe, FirstPoll, limit, d => Update(operation.Id, OperationPhase.Running, d, finished: null), default);
+            return phase == OperationPhase.TimedOut ? (phase, $"Didn't finish within {Within(limit)}; check the cluster.") : (phase, detail);
+        }
+        catch (Exception ex)
+        {
+            return (OperationPhase.TimedOut, $"Stopped watching: {ex.GetBaseException().Message.TrimEnd('.')}; check the cluster.");
+        }
     }
 
     /// <summary>
     /// Asks <paramref name="probe"/> after <paramref name="first"/>, then every <see cref="PollInterval"/>, until it's done
     /// or failed; <see cref="OperationPhase.TimedOut"/> with the last detail once <paramref name="timeout"/> has passed.
+    /// Only <see cref="ClusterQueries.IsTransient"/> failures are asked again; any other is thrown.
     /// </summary>
     /// <param name="running">Each detail while it's still running.</param>
     public async Task<(OperationPhase Phase, string Detail)> PollAsync(
@@ -290,7 +298,7 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
                     }
                     running(last = detail);
                 }
-                catch (Exception) when (!limit.IsCancellationRequested)
+                catch (Exception ex) when (!limit.IsCancellationRequested && ClusterQueries.IsTransient(ex))
                 {
                     // A blip talking to the cluster; the next poll asks again.
                 }

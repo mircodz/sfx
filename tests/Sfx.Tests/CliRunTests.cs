@@ -438,6 +438,15 @@ public sealed class CliRunTests : IDisposable
         Assert.Equal(3, asked);
     }
 
+    [Fact]
+    public async Task Wait_gone_for_an_ambiguous_name_is_a_usage_error_not_a_wait()
+    {
+        var result = await Run(Session(Cluster()), "wait", "Counter", "--gone", "--timeout", "1s");
+
+        Assert.Equal(2, result.Code);
+        Assert.Equal("sfx: 'Counter' could be any of fabric:/orders/Counter, fabric:/shop/orders/Counter; give the full name.\n", result.Error);
+    }
+
     private static readonly DateTime LongAgo = new(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
 
     /// <summary>An upgrade of fabric:/orders to 2.0.0 that started <paramref name="started"/> (default: long ago).</summary>

@@ -1,4 +1,6 @@
+using Microsoft.ServiceFabric.Client.Exceptions;
 using Microsoft.ServiceFabric.Common;
+using Microsoft.ServiceFabric.Common.Exceptions;
 using Sfx.Core;
 using Sfx.Core.Actions;
 
@@ -132,6 +134,60 @@ public sealed class ActionRunnerTests
         Assert.Equal(answered, detail);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => session.PollAsync(probe, TimeSpan.Zero, TimeSpan.FromMinutes(1), _ => { }, cancelled.Token));
+    }
+
+    [Fact]
+    public async Task Polling_asks_again_after_a_blip_but_not_after_an_answer()
+    {
+        var session = Fast(new FakeCluster());
+        var asked = 0;
+        Sfx.Core.Actions.Probe Failing(Exception ex) => _ => ++asked == 1 ? throw ex : Task.FromResult((OperationPhase.Done, "Done."));
+
+        var blip = await session.PollAsync(Failing(new HttpRequestException("blip")), TimeSpan.Zero, TimeSpan.FromMinutes(1), _ => { }, default);
+        asked = 0;
+        var refused = await Assert.ThrowsAsync<SfxException>(
+            () => session.PollAsync(Failing(SfxException.Refused("No.")), TimeSpan.Zero, TimeSpan.FromMinutes(1), _ => { }, default));
+
+        Assert.Equal((OperationPhase.Done, "Done."), blip);
+        Assert.Equal(("No.", 1), (refused.Message, asked));
+    }
+
+    [Theory]
+    [InlineData(true, "network")]
+    [InlineData(true, "timeout")]
+    [InlineData(true, "busy")]
+    [InlineData(true, "5xx")]
+    [InlineData(false, "4xx")]
+    [InlineData(false, "gone")]
+    [InlineData(false, "refused")]
+    [InlineData(false, "credentials")]
+    public void Only_failures_on_the_way_or_a_busy_cluster_are_transient(bool transient, string failure)
+    {
+        Exception ex = failure switch
+        {
+            "network" => new ServiceFabricRequestException("No route."),
+            "timeout" => new TaskCanceledException("The request timed out.", new TimeoutException()),
+            "busy" => new ServiceFabricException("Busy.", FabricErrorCodes.FABRIC_E_NOT_PRIMARY, false),
+            "5xx" => new ServiceFabricException("… Response Error Code ServiceUnavailable"),
+            "4xx" => new ServiceFabricException("… Response Error Code Forbidden"),
+            "gone" => new ServiceFabricException("Gone.", FabricErrorCodes.FABRIC_E_APPLICATION_NOT_FOUND, false),
+            "refused" => SfxException.Refused("No."),
+            _ => new InvalidCredentialsException("Bad certificate."),
+        };
+
+        Assert.Equal(transient, ClusterQueries.IsTransient(ex));
+    }
+
+    [Fact]
+    public async Task A_follow_that_cannot_ask_stops_watching_at_once()
+    {
+        var session = Fast(new FakeCluster());
+        Sfx.Core.Actions.Probe probe = _ => throw SfxException.Refused("Access denied.");
+
+        var started = session.Track("application.upgrade", "application/orders", "Upgrade orders", probe, TimeSpan.FromSeconds(1));
+        var finished = await session.WhenFinishedAsync(started, Timeout.InfiniteTimeSpan, default);
+
+        Assert.Equal((OperationPhase.TimedOut, "Stopped watching: Access denied; check the cluster."), (finished.Phase, finished.Detail));
     }
 
     [Fact]

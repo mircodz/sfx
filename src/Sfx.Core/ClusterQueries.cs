@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Net;
 using Microsoft.ServiceFabric.Client;
+using Microsoft.ServiceFabric.Client.Exceptions;
 using Microsoft.ServiceFabric.Common;
 using Microsoft.ServiceFabric.Common.Exceptions;
 
@@ -215,6 +217,31 @@ public sealed class ClusterQueries(IServiceFabricClient client)
         ex.ErrorCode.ToString() is var code && (code.Contains(
             "NOT_FOUND",
             StringComparison.Ordinal) || code.Contains("DOES_NOT_EXIST", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Whether asking again may get another answer: the request failed or timed out on the way, or the cluster was busy or
+    /// failed without saying why (a 5xx). A refusal, bad input or a missing entity is the answer, not a blip.
+    /// </summary>
+    public static bool IsTransient(Exception ex) => ex switch
+    {
+        HttpRequestException or ServiceFabricRequestException or TimeoutException or OperationCanceledException => true,
+        SfxException e => e.Kind == ErrorKind.Unavailable,
+        ServiceFabricException { ErrorCode: FabricErrorCodes.UNKNOWN } sf => ServerFailed(sf.Message),
+        ServiceFabricException sf => sf.ErrorCode is FabricErrorCodes.FABRIC_E_TIMEOUT
+            or FabricErrorCodes.FABRIC_E_COMMUNICATION_ERROR
+            or FabricErrorCodes.FABRIC_E_NOT_READY
+            or FabricErrorCodes.FABRIC_E_NOT_PRIMARY
+            or FabricErrorCodes.FABRIC_E_NO_WRITE_QUORUM
+            or FabricErrorCodes.FABRIC_E_RECONFIGURATION_PENDING
+            or FabricErrorCodes.FABRIC_E_SERVICE_OFFLINE
+            or FabricErrorCodes.E_ABORT,
+        _ => false,
+    };
+
+    /// <summary>The client's error for a response without a fabric error ends with its HTTP status, e.g. "… ServiceUnavailable".</summary>
+    private static bool ServerFailed(string message) =>
+        Enum.TryParse<HttpStatusCode>(message[(message.LastIndexOf(' ') + 1)..], out var status)
+            && (int)status is >= 500 or (int)HttpStatusCode.TooManyRequests;
 
     /// <summary>What the query returns; null when the cluster says the entity doesn't exist (or answers with nothing).</summary>
     private static async Task<T?> OrNullAsync<T>(Func<Task<T>> query) where T : class
