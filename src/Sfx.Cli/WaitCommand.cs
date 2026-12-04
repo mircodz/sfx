@@ -24,7 +24,8 @@ internal static class WaitCommand
                               exit 1 when it failed or rolled back. It follows the one in progress, or one that started
                               up to 2 minutes before the wait; an older one that ended doesn't count. When there's none,
                               it waits a minute for one to start, then exits 0 saying none is in progress.
-          --placed            a partition, or every partition of a service, has its target replica (or instance) count ready
+          --placed            a partition, or every partition of a service, has its target replica (or instance) count ready;
+                              an instance on every node (-1) can't be counted, so wait --healthy instead
           --gone              the entity no longer exists; done at once when it doesn't
           --timeout <time>    how long to wait (default 10m, at most 7d; e.g. 90s, 10m, 2h)
 

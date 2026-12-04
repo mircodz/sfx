@@ -70,9 +70,14 @@ public class SettleCheckTests
     }
 
     [Fact]
-    public void Scaling_to_every_node_is_done_at_once()
+    public void Scaling_to_every_node_is_neither_counted_as_placed_nor_followed()
     {
-        Assert.Equal((Done, "An instance on every node."), Settle.Scale(-1, [("Ready", 2)], stateful: false));
+        var session = new FakeCluster().Session();
+        var stateless = new Args(new Dictionary<string, string> { ["serviceId"] = "orders~Web", ["kind"] = "Stateless" });
+
+        Assert.Equal(Running, Settle.Scale(-1, [("Ready", 2)], stateful: false).Phase);
+        Assert.Null(Catalogue.ScaleFollow(session, stateless, new Args(new Dictionary<string, string> { ["count"] = "-1" })));
+        Assert.NotNull(Catalogue.ScaleFollow(session, stateless, new Args(new Dictionary<string, string> { ["count"] = "2" })));
     }
 
     [Theory]

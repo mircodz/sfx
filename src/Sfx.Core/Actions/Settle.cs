@@ -39,15 +39,10 @@ public static class Settle
     }
 
     /// <summary>Every partition has the requested number of ready replicas or instances.</summary>
-    /// <param name="requested">The target count; -1 (an instance on every node) can't be counted, so it's done right away.</param>
+    /// <param name="requested">The target count; -1 (an instance on every node) can't be counted, so it never is.</param>
     /// <param name="partitions">Per partition: its status and how many of its replicas or instances are ready.</param>
     public static (OperationPhase Phase, string Detail) Scale(int requested, IReadOnlyList<(string Status, int Ready)> partitions, bool stateful)
     {
-        if (requested == -1)
-        {
-            return (Done, "An instance on every node.");
-        }
-
         var at = AtScale(requested, partitions);
         var detail = $"{at} of {Catalogue.Count(partitions.Count, "partition")} at {Catalogue.Count(requested, stateful ? "replica" : "instance")}.";
         return partitions.Count > 0 && at == partitions.Count ? (Done, detail) : (Running, detail);

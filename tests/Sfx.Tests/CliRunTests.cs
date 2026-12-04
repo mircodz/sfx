@@ -439,6 +439,20 @@ public sealed class CliRunTests : IDisposable
     }
 
     [Fact]
+    public async Task Wait_placed_refuses_an_instance_on_every_node_which_it_cannot_count()
+    {
+        var cluster = Placed().On(
+            "GetServiceDescriptionAsync",
+            new StatelessServiceDescription(new ServiceName("fabric:/orders/Counter"), "CounterType", new SingletonPartitionSchemeDescription(), -1));
+
+        var result = await Run(Session(cluster), "wait", "fabric:/orders/Counter", "--placed", "--timeout", "1s");
+
+        Assert.Equal(
+            (2, "sfx: An instance on every node (-1) can't be counted as placed; wait for the service to be healthy instead.\n"),
+            (result.Code, result.Error));
+    }
+
+    [Fact]
     public async Task Wait_gone_counts_a_store_path_gone_with_its_folder()
     {
         var cluster = Store().On("GetImageStoreContentAsync", _ => null);

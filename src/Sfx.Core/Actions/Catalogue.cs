@@ -548,13 +548,16 @@ public static class Catalogue
         return new ApplicationUpgradeRequest(inputs["version"], plan, set, reset, UpgradePolicy.Parse(PolicyFields(inputs), plan.Monitored));
     }
 
-    internal static Probe ScaleFollow(ActionSession s, Args target, Args inputs) =>
-        Placed(s, target["serviceId"], null, _ => Task.FromResult((inputs.Int("count"), target["kind"] == nameof(ServiceKind.Stateful))));
+    /// <summary>Follows a scale until <see cref="Placed"/>; a scale to every node (-1) isn't followed, as it can't be counted.</summary>
+    internal static Probe? ScaleFollow(ActionSession s, Args target, Args inputs) => inputs.Int("count") is -1
+        ? null
+        : Placed(s, target["serviceId"], null, _ => Task.FromResult((inputs.Int("count"), target["kind"] == nameof(ServiceKind.Stateful))));
 
     /// <summary>
     /// Every partition of the service (or just <paramref name="partitionId"/>) has the <paramref name="requested"/> number of
-    /// replicas or instances ready. A big service costs a call per partition, so it's recounted every partitions/100 seconds
-    /// (at least every <see cref="ActionSession.PollInterval"/>); polls in between get the last count.
+    /// replicas or instances ready; refused for an instance on every node (-1). A big service costs a call per partition,
+    /// so it's recounted every partitions/100 seconds (at least every <see cref="ActionSession.PollInterval"/>); polls in
+    /// between get the last count.
     /// </summary>
     public static Probe Placed(ActionSession s, string serviceId, string? partitionId, Func<CancellationToken, Task<(int Count, bool Stateful)>> requested)
     {
@@ -566,8 +569,13 @@ public static class Catalogue
             {
                 return previous;
             }
-            var partitions = (await s.Queries.GetPartitionsAsync(serviceId, ct)).Where(p => partitionId is null || p.Id.ToString() == partitionId).ToList();
             var (count, stateful) = await requested(ct);
+            if (count == -1)
+            {
+                // Which nodes may host one is placement's call (constraints, capacity, node state), not something sfx can count.
+                throw SfxException.Invalid("An instance on every node (-1) can't be counted as placed; wait for the service to be healthy instead.");
+            }
+            var partitions = (await s.Queries.GetPartitionsAsync(serviceId, ct)).Where(p => partitionId is null || p.Id.ToString() == partitionId).ToList();
             var counts = await ReadyCountsAsync(s, partitions, ct);
             next = DateTime.UtcNow + TimeSpan.FromSeconds(Math.Max(s.PollInterval.TotalSeconds, partitions.Count / 100.0));
             last = Settle.Scale(count, counts, stateful);
