@@ -354,7 +354,7 @@ public static class Catalogue
                 ? s.Operations.ResumeClusterUpgradeAsync(t["nextDomain"], ct)
                 : s.Operations.ResumeApplicationUpgradeAsync(t["applicationId"], t["nextDomain"], ct),
             Applies: t => t["state"] == nameof(UpgradeState.RollingForwardPending) && t["nextDomain"].Length > 0,
-            Follow: (s, t, _, _) => async ct => Settle.UpgradeOutcome(await UpgradeAsync(s, t, ct)),
+            Follow: (s, t, _, _) => async ct => Settle.Resumed(await UpgradeAsync(s, t, ct), t["nextDomain"]),
             FollowFor: UpgradeFollow),
 
         new(

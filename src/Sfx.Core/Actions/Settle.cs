@@ -103,6 +103,28 @@ public static class Settle
             report.Domains.Count(d => d.State == "Completed"),
             report.Domains.Count);
 
+    /// <summary>
+    /// A manual upgrade resumed into <paramref name="domain"/>: done once it has moved past that domain (a later one, or
+    /// completed), as it then waits to be resumed again; failed when it rolls back or fails.
+    /// </summary>
+    public static (OperationPhase Phase, string Detail) Resumed(UpgradeReport report, string domain)
+    {
+        var outcome = UpgradeOutcome(report);
+        return report.State switch
+        {
+            "RollingBackInProgress" => (Failed, outcome.Detail),
+            _ when outcome.Phase != Running => outcome,
+            _ when MovedPast(report, domain) => (Done, $"UD {domain} done. {outcome.Detail}"),
+            _ => outcome,
+        };
+    }
+
+    /// <summary>The domain's done, as the domains say; when they don't list it, the upgrade is at (or waits for) another.</summary>
+    private static bool MovedPast(UpgradeReport report, string domain) =>
+        report.Domains.FirstOrDefault(d => d.Name == domain) is { } resumed
+            ? resumed.State == "Completed"
+            : (report.State == "RollingForwardPending" ? report.NextDomain : report.CurrentDomain) is { Length: > 0 } now && now != domain;
+
     /// <summary>An upgrade rolling back: done once it's back on the previous version.</summary>
     public static (OperationPhase Phase, string Detail) RollbackOutcome(string state, string failureReason, string currentDomain) => state switch
     {

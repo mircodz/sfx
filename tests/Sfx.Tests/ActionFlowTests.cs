@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using Cellar.Terminal;
@@ -454,6 +455,34 @@ otes.txt", "notes.txt", false, 12, null, null, null, false)));
         Assert.Equal("Stopped watching Restart _Node_0; it may still be running (0 of 2 done)", batch.Message);
         Assert.Single(cluster.CallsTo("RestartNodeAsync"));
     }
+
+    [Fact]
+    public async Task Resuming_marked_manual_upgrades_moves_on_once_each_is_past_its_domain_not_once_it_completes()
+    {
+        var resumed = new ConcurrentBag<string>();
+        var cluster = new FakeCluster()
+            .OnCall("ResumeApplicationUpgradeAsync", args => resumed.Add(args[0]!.ToString()!))
+            .On("GetApplicationUpgradeAsync", args => resumed.Contains(args[0]!.ToString()!)
+                ? Pending("2", UpgradeDomainState.Completed, UpgradeDomainState.Completed, UpgradeDomainState.Pending)
+                : Pending("1", UpgradeDomainState.Completed, UpgradeDomainState.Pending, UpgradeDomainState.Pending));
+        using var tui = new TuiHarness(cluster);
+        var report = new UpgradeReport("RollingForwardPending", "UnmonitoredManual", "2.0.0", "1", "", null, "None", "", "", [], "", [], []);
+        UpgradeRow Waiting(string app) => new(app, "application", app, "1.0.0", report);
+
+        var resume = await tui.Ui(() => tui.Shell.Views.UpgradeActions().Single(a => a.Id == "upgrade.resume"));
+        await tui.Ui(() => resume.RunAll!([Waiting("fabric:/A"), Waiting("fabric:/B")], null, () => { }));
+        await tui.Dialog<ConfirmDialog>();
+        tui.Type("y");
+
+        var batch = await Finished(tui);
+        Assert.Equal((ActivityState.Succeeded, "2 of 2 done"), (batch.State, batch.Message));
+        Assert.Equal(["fabric:/A", "fabric:/B"], cluster.CallsTo("ResumeApplicationUpgradeAsync").Select(args => args[0]));
+    }
+
+    private static ApplicationUpgradeProgressInfo Pending(string next, params UpgradeDomainState[] domains) => new(
+        upgradeDomains: [.. domains.Select((state, i) => new UpgradeDomainInfo(i.ToString(CultureInfo.InvariantCulture), state))],
+        upgradeState: UpgradeState.RollingForwardPending,
+        nextUpgradeDomain: next);
 
     private static NodeInfo UpSinceNow(string name) =>
         new(name: new NodeName(name), nodeStatus: NodeStatus.Up, instanceId: "1", nodeUpTimeInSeconds: "0");

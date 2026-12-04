@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
 using Sfx.Core.Actions;
@@ -131,6 +132,42 @@ public class SettleCheckTests
     {
         Assert.Equal((Running, "UD -, 0 of 3 domains done."), Settle.UpgradeOutcome("RollingForwardInProgress", "", "", "0", 0, 3));
         Assert.Equal((Running, "UD 0, 0 of 1 domain done."), Settle.UpgradeOutcome("RollingForwardInProgress", "", "0", "", 0, 1));
+    }
+
+    [Fact]
+    public void A_resumed_upgrade_is_done_once_it_moves_past_the_domain_not_once_it_completes()
+    {
+        static UpgradeReport Report(string state, string current, string next, params string[] domains) => new(
+            state,
+            "UnmonitoredManual",
+            "2.0.0",
+            next,
+            "",
+            null,
+            "",
+            "",
+            "",
+            [.. domains.Select((d, i) => new UpgradeDomainRow(i.ToString(CultureInfo.InvariantCulture), d))],
+            current,
+            [],
+            []);
+
+        Assert.Equal(
+            (Running, "Waiting to be resumed into UD 1."),
+            Settle.Resumed(Report("RollingForwardPending", "", "1", "Completed", "Pending", "Pending"), "1"));
+        Assert.Equal(
+            (Running, "UD 1, 1 of 3 domains done."),
+            Settle.Resumed(Report("RollingForwardInProgress", "1", "", "Completed", "InProgress", "Pending"), "1"));
+        Assert.Equal(
+            (Done, "UD 1 done. Waiting to be resumed into UD 2."),
+            Settle.Resumed(Report("RollingForwardPending", "", "2", "Completed", "Completed", "Pending"), "1"));
+        Assert.Equal(
+            (Done, "UD 1 done. UD 2, 2 of 3 domains done."),
+            Settle.Resumed(Report("RollingForwardInProgress", "2", "", "Completed", "Completed", "InProgress"), "1"));
+        Assert.Equal((Done, "Upgrade completed."), Settle.Resumed(Report("RollingForwardCompleted", "", ""), "1"));
+        Assert.Equal((Failed, "Rolling back."), Settle.Resumed(Report("RollingBackInProgress", "1", ""), "1"));
+        Assert.Equal((Running, "Waiting to be resumed into UD 1."), Settle.Resumed(Report("RollingForwardPending", "", "1"), "1"));
+        Assert.Equal(Done, Settle.Resumed(Report("RollingForwardPending", "", "2"), "1").Phase);
     }
 
     [Theory]
