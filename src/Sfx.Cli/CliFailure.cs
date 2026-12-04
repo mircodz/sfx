@@ -23,7 +23,7 @@ public static class ExitCode
 }
 
 /// <summary>Ends a scripting command with <paramref name="message"/> on stderr and <paramref name="exitCode"/>.</summary>
-public sealed class CliFailure(string message, int exitCode) : Exception(message)
+public sealed class CliFailure(string message, int exitCode) : Exception(message), IFinalFailure
 {
     public int Code => exitCode;
 

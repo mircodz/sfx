@@ -21,6 +21,9 @@ public enum ErrorKind
     Failed,
 }
 
+/// <summary>A front end's own verdict, e.g. the CLI's usage errors: asking the cluster again won't change it.</summary>
+public interface IFinalFailure;
+
 /// <summary>sfx won't or can't do what was asked; the message says why, in words meant for the user.</summary>
 public sealed class SfxException(ErrorKind kind, string message, Exception? inner = null) : Exception(message, inner)
 {

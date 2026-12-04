@@ -1,8 +1,10 @@
 using Microsoft.ServiceFabric.Client.Exceptions;
 using Microsoft.ServiceFabric.Common;
 using Microsoft.ServiceFabric.Common.Exceptions;
+using Sfx.Cli;
 using Sfx.Core;
 using Sfx.Core.Actions;
+using Sfx.Core.Auth;
 
 namespace Sfx.Tests;
 
@@ -198,25 +200,46 @@ public sealed class ActionRunnerTests
 
     [Theory]
     [InlineData(true, "network")]
+    [InlineData(true, "http")]
     [InlineData(true, "timeout")]
     [InlineData(true, "busy")]
+    [InlineData(true, "too busy")]
+    [InlineData(true, "internal")]
     [InlineData(true, "5xx")]
-    [InlineData(false, "4xx")]
+    [InlineData(true, "429")]
+    [InlineData(true, "unavailable")]
+    [InlineData(false, "403")]
+    [InlineData(false, "invalid argument")]
+    [InlineData(false, "invalid name")]
     [InlineData(false, "gone")]
+    [InlineData(false, "not found")]
     [InlineData(false, "refused")]
     [InlineData(false, "credentials")]
-    public void Only_failures_on_the_way_or_a_busy_cluster_are_transient(bool transient, string failure)
+    [InlineData(false, "sign in")]
+    [InlineData(false, "ambiguous")]
+    public void Everything_but_a_clearly_final_failure_is_asked_again(bool transient, string failure)
     {
         Exception ex = failure switch
         {
             "network" => new ServiceFabricRequestException("No route."),
+            "http" => new HttpRequestException("Connection reset."),
             "timeout" => new TaskCanceledException("The request timed out.", new TimeoutException()),
             "busy" => new ServiceFabricException("Busy.", FabricErrorCodes.FABRIC_E_NOT_PRIMARY, false),
+            // The client maps fabric codes it doesn't know, like FABRIC_E_SERVICE_TOO_BUSY, to UNKNOWN and keeps the body's message.
+            "too busy" => new ServiceFabricException("The service is too busy."),
+            "internal" => new ServiceFabricException("Internal failure.", FabricErrorCodes.E_FAIL, false),
             "5xx" => new ServiceFabricException("… Response Error Code ServiceUnavailable"),
-            "4xx" => new ServiceFabricException("… Response Error Code Forbidden"),
+            "429" => new ServiceFabricException("… Response Error Code TooManyRequests"),
+            "unavailable" => SfxException.Unavailable("No answer."),
+            "403" => new ServiceFabricException("… Response Error Code Forbidden"),
+            "invalid argument" => new ServiceFabricException("Bad value.", FabricErrorCodes.E_INVALIDARG, false),
+            "invalid name" => new ServiceFabricException("Bad name.", FabricErrorCodes.FABRIC_E_INVALID_NAME_URI, false),
             "gone" => new ServiceFabricException("Gone.", FabricErrorCodes.FABRIC_E_APPLICATION_NOT_FOUND, false),
+            "not found" => SfxException.NotFound("No such node."),
             "refused" => SfxException.Refused("No."),
-            _ => new InvalidCredentialsException("Bad certificate."),
+            "credentials" => new InvalidCredentialsException("Bad certificate."),
+            "sign in" => new SignInNeedsPersonException("device code"),
+            _ => CliFailure.Usage("Which one? fabric:/a and fabric:/b match."),
         };
 
         Assert.Equal(transient, ClusterQueries.IsTransient(ex));
