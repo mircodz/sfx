@@ -456,6 +456,39 @@ public class ApplicationLifecycleTests
     }
 
     [Fact]
+    public async Task A_local_copy_that_cannot_be_removed_is_said_and_the_upload_still_finishes()
+    {
+        var folder = LocalPackageTests.PackageFolder("ShopType", "3.0.0");
+        var cluster = Shop()
+            .On("GetImageStoreConnectionStringAsync", "fabric:ImageStore")
+            .OnCall("UploadFileAsync")
+            .OnCall("ProvisionApplicationTypeAsync")
+            .Paged("GetApplicationTypeInfoListAsync", new ApplicationTypeInfo("ShopType", "3.0.0", status: ApplicationTypeStatus.Available));
+        var session = cluster.Session();
+        session.FirstPoll = TimeSpan.Zero;
+        void Locked() => throw new IOException("The file is in use.");
+        try
+        {
+            var provisioned = PackageUploads.Begin(session, "ShopType_3.0.0", "Upload ShopType 3.0.0 and provision it");
+            await PackageUploads.RunAsync(session, provisioned, folder, "ShopType_3.0.0", ("ShopType", "3.0.0"), Locked);
+            var copied = PackageUploads.Begin(session, "Copy", "Upload ShopType 3.0.0");
+            await PackageUploads.RunAsync(session, copied, folder, "Copy", null, Locked);
+
+            Assert.Single(cluster.CallsTo("ProvisionApplicationTypeAsync"));
+            Assert.Equal(
+                [
+                    (OperationPhase.Done, "Uploaded to Copy. Its local copy couldn't be removed: The file is in use."),
+                    (OperationPhase.Done, "ShopType 3.0.0 is available."),
+                ],
+                session.GetOperations().Select(o => (o.Phase, o.Detail)));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Upload_progress_never_goes_backwards_though_files_finish_out_of_order()
     {
         List<UploadProgress> reported = [];

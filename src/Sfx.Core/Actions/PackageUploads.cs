@@ -38,6 +38,7 @@ public static class PackageUploads
         Action? uploaded = null)
     {
         using var timeout = new CancellationTokenSource(Timeout);
+        string? failure = null;
         try
         {
             var reporter = new Reporter(p => s.Progress(operation, "Uploading " + Progress(p), p.Fraction));
@@ -45,20 +46,21 @@ public static class PackageUploads
         }
         catch (Exception ex)
         {
-            s.Finish(operation, OperationPhase.Failed, Failure("The upload failed", ex));
+            failure = Failure("The upload failed", ex);
+        }
+        var leftover = CleanUp(uploaded);
+
+        if (failure is not null)
+        {
+            s.Finish(operation, OperationPhase.Failed, failure + leftover);
             return;
         }
-        finally
-        {
-            uploaded?.Invoke();
-        }
-
         if (type is not var (name, version))
         {
-            s.Finish(operation, OperationPhase.Done, $"Uploaded to {storePath}.");
+            s.Finish(operation, OperationPhase.Done, $"Uploaded to {storePath}.{leftover}");
             return;
         }
-        s.Progress(operation, $"Provisioning {name} {version}.", null);
+        s.Progress(operation, $"Provisioning {name} {version}.{leftover}", null);
         try
         {
             await s.Lifecycle.ProvisionAsync(storePath, timeout.Token);
@@ -88,6 +90,20 @@ public static class PackageUploads
         static string Amount(long bytes, long size) =>
             (bytes / (double)size).ToString(bytes >= size * 10 || bytes == 0 ? "0" : "0.#", CultureInfo.InvariantCulture);
         return $"{p.FilesDone} of {p.FilesTotal} files, {Amount(p.BytesDone, size)} of {Amount(p.BytesTotal, size)} {unit}";
+    }
+
+    /// <summary>Runs the caller's clean-up; a file it can't remove (one still open, say) is said rather than thrown.</summary>
+    private static string CleanUp(Action? uploaded)
+    {
+        try
+        {
+            uploaded?.Invoke();
+            return "";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $" Its local copy couldn't be removed: {ex.Message.TrimEnd('.')}.";
+        }
     }
 
     private static string Failure(string what, Exception ex) => ex switch
