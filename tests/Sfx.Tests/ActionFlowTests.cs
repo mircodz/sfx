@@ -212,6 +212,24 @@ public sealed class ActionFlowTests
         tui.Ui(() => actions(tui.Shell.Views).Single(a => a.Id == id).Run(subject));
 
     [Fact]
+    public void Provisioning_is_offered_on_any_folder_that_may_hold_a_package_not_yet_provisioned()
+    {
+        using var tui = new TuiHarness(Cluster());
+        var provision = tui.Shell.Views.StoreActions().Single(a => a.Id == "store.provision");
+        static StoreEntry Folder(string path, ImageStorePackage? package = null, bool lookedIn = false) =>
+            new(path, path, true, null, null, null, package, lookedIn);
+        var available = new ApplicationTypeRow("ShopType", "2.0.0", "Available", new Dictionary<string, string>());
+
+        Assert.True(provision.Applies(Folder(@"Apps\ShopType_2.0.0")));
+        Assert.True(provision.Applies(Folder("ShopType_3.0.0", new("ShopType_3.0.0", "ShopType_3.0.0", "ShopType", null, null), lookedIn: true)));
+        Assert.False(provision.Applies(Folder("ShopType_2.0.0", new("ShopType_2.0.0", "ShopType_2.0.0", "ShopType", "2.0.0", available), lookedIn: true)));
+        Assert.False(provision.Applies(Folder("Logs", lookedIn: true)));
+        Assert.False(provision.Applies(Folder(@"Store\ShopType")));
+        Assert.False(provision.Applies(new StoreEntry(@"Apps
+otes.txt", "notes.txt", false, 12, null, null, null, false)));
+    }
+
+    [Fact]
     public async Task A_plain_confirmation_runs_on_y_with_the_options_toggled_and_logs_the_outcome()
     {
         var cluster = Cluster()

@@ -77,7 +77,7 @@ public sealed partial class Views
     public IReadOnlyList<EntityAction<UpgradeRow>> UpgradeActions() => Actions<UpgradeRow>("upgrade", u => Targets.Upgrade(u, session.Context.Name));
 
     public IReadOnlyList<EntityAction<StoreEntry>> StoreActions() =>
-        Actions<StoreEntry>("store", e => Targets.StoreEntry(e.Path, e.Name, e.Folder, provision: e.Package is { Provisioned: null }));
+        Actions<StoreEntry>("store", e => e.Folder ? Targets.StoreFolder(e.Path, e.Name, e.Package, e.LookedIn) : Targets.StoreFile(e.Path, e.Name));
 
     /// <summary><c>u</c>: application.upgrade starting at the newest other version, where <c>e</c> starts at today's.</summary>
     private EntityAction<ApplicationRow> UpgradeToNewest()

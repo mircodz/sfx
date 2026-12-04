@@ -94,13 +94,27 @@ public static class Targets
         return target;
     }
 
-    /// <param name="provision">Whether it's a package folder whose type isn't provisioned.</param>
-    public static Dictionary<string, string> StoreEntry(string path, string name, bool folder, bool provision) => new()
+    public static Dictionary<string, string> StoreFile(string path, string name) => new()
     {
         ["path"] = path,
         ["name"] = name,
-        ["entry"] = folder ? "folder" : "file",
-        ["provision"] = provision ? "true" : "false",
+        ["entry"] = "file",
+    };
+
+    /// <param name="package">The package it holds; null when it holds none or that isn't known.</param>
+    /// <param name="lookedIn">Whether it was looked into for a package; only top-level folders are.</param>
+    public static Dictionary<string, string> StoreFolder(string path, string name, ImageStorePackage? package, bool lookedIn) => new()
+    {
+        ["path"] = path,
+        ["name"] = name,
+        ["entry"] = "folder",
+        ["package"] = package switch
+        {
+            { Provisioned: not null } => "provisioned",
+            not null => "unprovisioned",
+            null when lookedIn => "none",
+            null => "unknown",
+        },
     };
 
     private static string Text(int? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "";

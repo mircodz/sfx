@@ -141,7 +141,7 @@ public static class LifecycleActions
                 return Settle.PlanSwitched(UpgradePlan.Of(report)?.Id, UpgradePlan.Find(i["plan"]), report.InProgress);
             }),
 
-        // Image store entries: target path, name, entry ("folder"/"file"), provision ("true" for an unprovisioned package folder).
+        // Image store entries: target path, name, entry ("folder"/"file"), and a folder's package (provisioned, unprovisioned, none or unknown).
 
         new(
             "store.delete",
@@ -164,7 +164,7 @@ public static class LifecycleActions
             (t, _) => $"Provision the package in {ImageStore.Normalize(t["path"])}",
             null,
             "Registers the application type in it, so applications can be created from it.",
-            Applies: t => t.Optional("provision") == "true",
+            Applies: t => t["entry"] == "folder" && !ImageStore.IsReserved(t["path"]) && t.Optional("package") is not ("none" or "provisioned"),
             Start: async (s, t, _, ct) =>
             {
                 var before = (await s.Queries.GetApplicationTypesAsync(ct)).Select(x => (x.Name, x.Version)).ToHashSet();

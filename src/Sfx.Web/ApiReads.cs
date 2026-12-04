@@ -232,9 +232,7 @@ internal static class ApiReads
         var listing = s.ImageStore.GetContentAsync(folder, ct);
         var kind = ApiImageStore.KindAsync(s, ct);
         var usage = root ? s.ImageStore.GetUsageAsync(ct) : Task.FromResult<ImageStoreUsage?>(null);
-        var packages = root
-            ? ApiImageStore.PackagesAsync(s, ct)
-            : Task.FromResult<IReadOnlyDictionary<string, ImageStorePackage>>(new Dictionary<string, ImageStorePackage>());
+        var packages = root ? ApiImageStore.PackagesAsync(s, ct) : Task.FromResult<IReadOnlyDictionary<string, ImageStorePackage>?>(null);
         var l = await listing;
         return ApiImageStore.Listing(s, l, await kind, await usage, await packages);
     }

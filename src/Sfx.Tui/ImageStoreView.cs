@@ -11,7 +11,16 @@ namespace Sfx.Tui;
 
 /// <summary>A folder or file in the image store, with the package a top-level folder holds.</summary>
 /// <param name="Size">In bytes; for a folder, null until it's been added up.</param>
-public sealed record StoreEntry(string Path, string Name, bool Folder, long? Size, long? FileCount, DateTime? Modified, ImageStorePackage? Package);
+/// <param name="LookedIn">Whether it's known if the folder holds a package: a top-level folder, once the packages were read.</param>
+public sealed record StoreEntry(
+    string Path,
+    string Name,
+    bool Folder,
+    long? Size,
+    long? FileCount,
+    DateTime? Modified,
+    ImageStorePackage? Package,
+    bool LookedIn);
 
 /// <summary>
 /// The image store, a folder per page under the breadcrumb: Enter opens a folder, backspace goes up. Top-level
@@ -105,12 +114,14 @@ public sealed partial class Views
         var sizes = listing.Folders.ToDictionary(f => f.Path, f => _folderSizes.GetOrAdd(f.Path, path => FolderSizeAsync(path)));
         await Task.WhenAny(Task.WhenAll(sizes.Values), Task.Delay(SizeBudget, cancellationToken));
 
-        var byPath = new Dictionary<string, ImageStorePackage>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, ImageStorePackage>? byPath = null;
         if (packages is not null)
         {
             try
             {
-                foreach (var package in await packages.WaitAsync(SizeBudget, cancellationToken))
+                var read = await packages.WaitAsync(SizeBudget, cancellationToken);
+                byPath = new Dictionary<string, ImageStorePackage>(StringComparer.OrdinalIgnoreCase);
+                foreach (var package in read)
                 {
                     byPath[ImageStore.Normalize(package.Path)] = package;
                 }
@@ -140,8 +151,9 @@ public sealed partial class Views
                 sizes[f.Path].IsCompletedSuccessfully ? sizes[f.Path].Result : null,
                 f.FileCount,
                 null,
-                byPath.GetValueOrDefault(ImageStore.Normalize(f.Path))))
-            .Concat(listing.Files.Select(f => new StoreEntry(f.Path, f.Name, false, f.Size, null, f.Modified, null)))
+                byPath?.GetValueOrDefault(ImageStore.Normalize(f.Path)),
+                byPath is not null))
+            .Concat(listing.Files.Select(f => new StoreEntry(f.Path, f.Name, false, f.Size, null, f.Modified, null, false)))
             .ToList();
         return (entries, used);
     }

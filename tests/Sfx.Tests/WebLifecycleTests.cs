@@ -450,6 +450,24 @@ public sealed class WebLifecycleTests : IDisposable
     }
 
     [Fact]
+    public void A_folder_not_looked_into_may_hold_a_package_so_it_can_be_provisioned_unless_it_is_the_clusters_own()
+    {
+        var nested = new ImageStoreListing(
+            "Apps",
+            [new ImageStoreFolder(@"Apps\ShopType_2.0.0", "ShopType_2.0.0", 4)],
+            [new ImageStoreFile(@"Apps
+otes.txt", "notes.txt", 12, "", null)]);
+        var reserved = new ImageStoreListing("Store", [new ImageStoreFolder(@"Store\ShopType", "ShopType", 4)], []);
+
+        var store = ApiImageStore.Listing(Session(), nested, "Native", null, packages: null);
+        Assert.Equal(["store.delete", "store.provision"], store.Folders.Single().Actions.Select(a => a.Id));
+        Assert.Equal(["store.delete"], store.Files.Single().Actions.Select(a => a.Id));
+        Assert.Empty(ApiImageStore.Listing(Session(), reserved, "Native", null, packages: null).Folders.Single().Actions);
+        var unread = ApiImageStore.Listing(Session(), Root, "Native", null, packages: null).Folders.Single(f => f.Name == "Logs");
+        Assert.Equal(["store.delete", "store.provision"], unread.Actions.Select(a => a.Id));
+    }
+
+    [Fact]
     public void Inside_a_reserved_folder_nothing_can_be_deleted()
     {
         var listing = new ImageStoreListing(

@@ -75,7 +75,7 @@ internal static class ApiImageStore
         ImageStoreListing listing,
         string kind,
         ImageStoreUsage? usage,
-        IReadOnlyDictionary<string, ImageStorePackage> packages)
+        IReadOnlyDictionary<string, ImageStorePackage>? packages)
     {
         static StoreUseDto? Use(ImageStoreUse? u) => u is null ? null : new StoreUseDto(u.Bytes, u.Files);
         return new StoreDto(
@@ -86,8 +86,8 @@ internal static class ApiImageStore
                 : new StoreUsageDto(usage.DiskCapacity, usage.DiskAvailable, Use(usage.Metadata), Use(usage.Staging), Use(usage.Copy), Use(usage.Register)),
             listing.Folders.Select(f =>
             {
-                var package = packages.GetValueOrDefault(f.Path);
-                var target = Targets.StoreEntry(f.Path, f.Name, folder: true, provision: package is { Provisioned: null });
+                var package = packages?.GetValueOrDefault(f.Path);
+                var target = Targets.StoreFolder(f.Path, f.Name, package, lookedIn: packages is not null);
                 return new StoreFolderDto(
                     f.Path,
                     f.Name,
@@ -107,7 +107,7 @@ internal static class ApiImageStore
                 f.Size,
                 f.Version.Length > 0 ? f.Version : null,
                 f.Modified,
-                WebActions.For(s, "store", Targets.StoreEntry(f.Path, f.Name, folder: false, provision: false)))).ToList());
+                WebActions.For(s, "store", Targets.StoreFile(f.Path, f.Name)))).ToList());
     }
 
     internal static async Task<string> KindAsync(UiSession s, CancellationToken ct)
@@ -123,7 +123,8 @@ internal static class ApiImageStore
     }
 
     /// <summary>None when they can't be told, so the listing still shows.</summary>
-    internal static async Task<IReadOnlyDictionary<string, ImageStorePackage>> PackagesAsync(UiSession s, CancellationToken ct)
+    /// <summary>The top-level folders' packages by path; null when they can't be read.</summary>
+    internal static async Task<IReadOnlyDictionary<string, ImageStorePackage>?> PackagesAsync(UiSession s, CancellationToken ct)
     {
         try
         {
@@ -131,7 +132,7 @@ internal static class ApiImageStore
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
-            return new Dictionary<string, ImageStorePackage>();
+            return null;
         }
     }
 
