@@ -125,7 +125,8 @@ internal static class WaitCommand
             }
             return true;
         }
-        catch (Exception ex) when (ex is CliFailure { Missing: true } || ex is ServiceFabricException sf && ClusterQueries.IsGone(sf))
+        catch (Exception ex) when (ex is CliFailure { Missing: true } or SfxException { Kind: ErrorKind.NotFound }
+            || ex is ServiceFabricException sf && ClusterQueries.IsGone(sf))
         {
             return false;
         }

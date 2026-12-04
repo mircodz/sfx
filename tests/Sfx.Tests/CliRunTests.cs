@@ -439,6 +439,16 @@ public sealed class CliRunTests : IDisposable
     }
 
     [Fact]
+    public async Task Wait_gone_counts_a_store_path_gone_with_its_folder()
+    {
+        var cluster = Store().On("GetImageStoreContentAsync", _ => null);
+
+        var result = await Run(Session(cluster), "wait", "store:/Logs/x.log", "--gone", "--timeout", "1s");
+
+        Assert.Equal((0, "store:/Logs/x.log: Gone.\n"), (result.Code, result.Out));
+    }
+
+    [Fact]
     public async Task Wait_gone_for_an_ambiguous_name_is_a_usage_error_not_a_wait()
     {
         var result = await Run(Session(Cluster()), "wait", "Counter", "--gone", "--timeout", "1s");
