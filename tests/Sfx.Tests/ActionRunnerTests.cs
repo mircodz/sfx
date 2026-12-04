@@ -113,7 +113,7 @@ public sealed class ActionRunnerTests
     }
 
     [Fact]
-    public async Task A_follow_that_runs_out_logs_the_change_as_still_running_not_failed()
+    public async Task A_follow_that_runs_out_logs_the_change_as_still_running_and_shows_it_as_unknown_not_failed()
     {
         var session = Fast(new FakeCluster());
         Sfx.Core.Actions.Probe probe = _ => Task.FromResult((OperationPhase.Running, "Upgrading."));
@@ -123,6 +123,8 @@ public sealed class ActionRunnerTests
 
         Assert.Equal(OperationPhase.TimedOut, finished.Phase);
         Assert.Equal(["ok", "still running when sfx stopped watching"], session.ReadLog(10).Select(e => e.Outcome));
+        Assert.Equal(["ok", "unknown"], session.ReadLog(10).Select(e => e.Result));
+        Assert.Equal("unknown", Sfx.Web.OperationDto.From(finished).State);
     }
 
     [Theory]

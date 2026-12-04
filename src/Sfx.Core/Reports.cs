@@ -128,8 +128,19 @@ public static class ClusterSettings
 /// <param name="Via">Which front end made the change, when it says: "sfx cli".</param>
 public sealed record ActionLogEntry(DateTimeOffset Time, string User, string Context, string Endpoint, string Action, string Outcome, string? Via = null)
 {
-    /// <summary>"ok" when an action ran; "done" when the browser saw the cluster finish what it asked for.</summary>
-    public bool Succeeded => Outcome is "ok" or "done";
+    /// <summary>The outcome of a change sfx stopped following before the cluster was done with it.</summary>
+    public const string StoppedWatching = "still running when sfx stopped watching";
+
+    /// <summary>
+    /// "ok" when an action ran ("ok") or sfx saw the cluster finish it ("done"); "unknown" when sfx stopped watching
+    /// before that; else "failed".
+    /// </summary>
+    public string Result => Outcome switch
+    {
+        "ok" or "done" => "ok",
+        StoppedWatching => "unknown",
+        _ => "failed",
+    };
 }
 
 /// <summary>Appends one line per action taken to a file, so there's a record of what was changed, where and when.</summary>

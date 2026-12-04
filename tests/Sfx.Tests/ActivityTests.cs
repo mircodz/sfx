@@ -31,7 +31,7 @@ public sealed class ActivityTests : IDisposable
 
         Assert.Equal(2, entries.Count);
         Assert.Equal(written, entries[0]);
-        Assert.False(entries[1].Succeeded);
+        Assert.Equal("failed", entries[1].Result);
         Assert.Equal([entries[1]], log.ReadLast(1));
     }
 
@@ -101,6 +101,16 @@ public sealed class ActivityTests : IDisposable
         task.Succeed("up again");
         var done = Assert.Single(activity.Rows());
         Assert.Equal(("ok", "up again"), (done.Result, done.Detail));
+    }
+
+    [Fact]
+    public void A_logged_change_sfx_stopped_watching_shows_as_unknown_not_failed()
+    {
+        var log = Log();
+        log.Append("dev", "http://dev/", "Upgrade fabric:/App", ActionLogEntry.StoppedWatching);
+
+        var row = Assert.Single(new SessionActivity(log).Rows());
+        Assert.Equal(("unknown", ActionLogEntry.StoppedWatching), (row.Result, row.Detail));
     }
 
     [Fact]

@@ -9,7 +9,7 @@ using static Sfx.Tui.Styles;
 namespace Sfx.Tui;
 
 /// <summary>One change sfx made or is making, as the activity view shows it.</summary>
-/// <param name="Result">"running", "ok", "failed" or "canceled".</param>
+/// <param name="Result">"running", "ok", "failed", "canceled", or "unknown" when sfx stopped watching an earlier change.</param>
 /// <param name="Detail">Where a running change has got to, or why it failed.</param>
 /// <param name="Took">How long it ran; only known for this session's operations.</param>
 public sealed record ActivityRow(DateTimeOffset Time, string Context, string Action, string Result, string Detail, TimeSpan? Took, string User);
@@ -45,8 +45,8 @@ public sealed class SessionActivity(ActionLog log, TimeProvider? clock = null)
                 entry.Time,
                 entry.Context,
                 entry.Action,
-                entry.Succeeded ? "ok" : "failed",
-                entry.Succeeded ? "" : entry.Outcome.StartsWith("failed: ", StringComparison.Ordinal) ? entry.Outcome[8..] : entry.Outcome,
+                entry.Result,
+                entry.Result == "ok" ? "" : entry.Outcome.StartsWith("failed: ", StringComparison.Ordinal) ? entry.Outcome[8..] : entry.Outcome,
                 null,
                 entry.User));
         return session.Concat(earlier).OrderByDescending(row => row.Time).ToList();
@@ -109,7 +109,7 @@ public sealed partial class Views
     {
         "ok" => Colored("ok", Theme.Current.Success),
         "running" => Colored("running", Theme.Current.Warning),
-        "canceled" => Muted("canceled"),
+        "canceled" or "unknown" => Muted(result),
         _ => Colored(result, Theme.Current.Error),
     };
 }

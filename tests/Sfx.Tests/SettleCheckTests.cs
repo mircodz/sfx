@@ -176,10 +176,12 @@ public class OperationTrackingTests
         Assert.Equal("Reset 5", operations[^1].Description);
     }
 
-    [Fact]
-    public void Settled_operations_count_as_succeeded_in_the_log()
-    {
-        Assert.True(new ActionLogEntry(DateTimeOffset.Now, "u", "c", "e", "a", "done").Succeeded);
-        Assert.False(new ActionLogEntry(DateTimeOffset.Now, "u", "c", "e", "a", "failed: Rolled back.").Succeeded);
-    }
+    [Theory]
+    [InlineData("ok", "ok")]
+    [InlineData("done", "ok")]
+    [InlineData("failed: Rolled back.", "failed")]
+    [InlineData("Access denied.", "failed")]
+    [InlineData(ActionLogEntry.StoppedWatching, "unknown")]
+    public void A_logged_outcome_is_ok_failed_or_unknown_once_sfx_stopped_watching(string outcome, string result) =>
+        Assert.Equal(result, new ActionLogEntry(DateTimeOffset.Now, "u", "c", "e", "a", outcome).Result);
 }

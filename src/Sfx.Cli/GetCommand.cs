@@ -416,7 +416,7 @@ internal static class GetCommand
     internal static readonly Column<ActivityDto>[] ActivityColumns =
     [
         new("TIME", a => Output.When(a.Time.UtcDateTime)),
-        new("RESULT", a => a.Succeeded ? "ok" : "failed"),
+        new("RESULT", a => a.Result),
         new("CONTEXT", a => a.Context),
         new("ACTION", a => a.Action),
         new("USER", a => a.User, Wide: true),

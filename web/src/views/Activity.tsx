@@ -2,6 +2,7 @@ import { api } from "../lib/api";
 import { duration, plural, when } from "../lib/format";
 import { useResource } from "../lib/resource";
 import { useOperations } from "../lib/operations";
+import { activityStatus, operationStatus } from "../lib/outcomes";
 import { Load } from "../ui/Load";
 import { PageHeader } from "../ui/PageHeader";
 import { Empty, Section } from "../ui/Section";
@@ -36,7 +37,7 @@ export function Activity() {
                                         )
                                     }
                                     detailTone={o.state === "failed" ? "danger" : undefined}
-                                    status={o.state === "running" ? "In progress" : o.state === "done" ? "Done" : "Failed"}
+                                    status={operationStatus(o)}
                                 />
                             ))}
                         </Section>
@@ -49,9 +50,9 @@ export function Activity() {
                                 time={when(e.time)}
                                 title={e.action}
                                 sub={`${e.user} · ${e.context}`}
-                                detail={e.succeeded ? undefined : e.outcome}
-                                detailTone="danger"
-                                status={e.succeeded ? "Done" : "Failed"}
+                                detail={e.result === "ok" ? undefined : e.outcome}
+                                detailTone={e.result === "failed" ? "danger" : undefined}
+                                status={activityStatus(e)}
                             />
                         ))}
                     </Section>

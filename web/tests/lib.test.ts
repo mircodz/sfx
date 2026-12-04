@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { bytes, duration, lowerFirst, plural, shortName } from "../src/lib/format";
 import { byHealth, isUnhealthy, matches, toneOf, worst } from "../src/lib/health";
+import { activityStatus, operationStatus, settledNotice } from "../src/lib/outcomes";
 import { appIdOfService, idOf } from "../src/lib/router";
-import type { Upgrade } from "../src/lib/types";
+import type { Operation, Upgrade } from "../src/lib/types";
 import { domainState, isMonitored, upgradeProgress, upgradeWord } from "../src/lib/upgrades";
 
 describe("format", () => {
@@ -113,5 +114,25 @@ describe("bytes", () => {
         expect(bytes(1536)).toBe("1.5 KB");
         expect(bytes(52 * 1024 * 1024)).toBe("52 MB");
         expect(bytes(3 * 1024 ** 3)).toBe("3.0 GB");
+    });
+});
+
+describe("outcomes", () => {
+    const op = (state: Operation["state"], detail?: string): Operation => ({ id: "1", actionId: "node.restart", title: "Restart _Node_0", started: "", state, detail });
+
+    test("a change sfx stopped watching is unknown, not failed", () => {
+        expect(operationStatus(op("unknown"))).toBe("Unknown");
+        expect(operationStatus(op("failed"))).toBe("Failed");
+        expect(activityStatus({ time: "", user: "", context: "", action: "", outcome: "still running when sfx stopped watching", result: "unknown" })).toBe("Unknown");
+        expect(toneOf(operationStatus(op("unknown")))).toBe("neutral");
+    });
+
+    test("the top bar says it neutrally", () => {
+        expect(settledNotice(op("done"))).toEqual({ text: "Restart _Node_0: done.", tone: "success" });
+        expect(settledNotice(op("unknown", "Didn't finish within 10m; check the cluster."))).toEqual({
+            text: "Restart _Node_0: Didn't finish within 10m; check the cluster.",
+            tone: "neutral",
+        });
+        expect(settledNotice(op("failed"))).toEqual({ text: "Restart _Node_0: failed.", tone: "danger" });
     });
 });

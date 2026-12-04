@@ -209,7 +209,7 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
         TryLog(operation.Description, phase switch
         {
             OperationPhase.Done => "done",
-            OperationPhase.TimedOut => "still running when sfx stopped watching",
+            OperationPhase.TimedOut => ActionLogEntry.StoppedWatching,
             _ => $"failed: {detail}",
         });
         return finished;

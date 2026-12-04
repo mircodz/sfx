@@ -675,12 +675,15 @@ public sealed class CliTests : IDisposable
     public async Task Get_operations_lists_the_action_log()
     {
         var session = Session(Cluster());
-        new ActionLog(Path.Combine(_scratch, "actions.log")).Append("test", "http://localhost:19080", "Restart node _Node_0", "Requested.");
+        var log = new ActionLog(Path.Combine(_scratch, "actions.log"));
+        log.Append("test", "http://localhost:19080", "Restart node _Node_0", "Requested.");
+        log.Append("test", "http://localhost:19080", "Upgrade orders", ActionLogEntry.StoppedWatching);
 
         var result = await Run(session, "get", "operations", "-o", "wide");
 
-        Assert.StartsWith("TIME                   RESULT   CONTEXT   ACTION                 USER", result.Out);
-        Assert.Contains("   test      Restart node _Node_0   ", result.Out);
+        Assert.StartsWith("TIME                   RESULT    CONTEXT   ACTION                 USER", result.Out);
+        Assert.Contains(" unknown   test      Upgrade orders         ", result.Out);
+        Assert.Contains(" failed    test      Restart node _Node_0   ", result.Out);
         Assert.Equal(Unsigned(ApiReads.Activity(session)), Compact((await Run(session, "get", "operations", "-o", "json")).Out));
     }
 

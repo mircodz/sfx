@@ -3,7 +3,7 @@ using Sfx.Core.Actions;
 namespace Sfx.Web;
 
 /// <summary>An action the browser ran, followed until the cluster has made the change.</summary>
-/// <param name="State">"running", "done" or "failed".</param>
+/// <param name="State">"running", "done", "failed", or "unknown" once sfx stopped watching before the cluster was done.</param>
 /// <param name="Detail">How far it got, or why it failed; null until the first look at the cluster.</param>
 /// <param name="Started">UTC.</param>
 /// <param name="Finished">UTC; null while running.</param>
@@ -20,7 +20,7 @@ public sealed record OperationDto(
 {
     internal static OperationDto From(Operation o) => new(o.Id, o.Action, o.Description, o.Started, Wire(o.Phase), o.Detail, o.Finished, o.Progress);
 
-    private static string Wire(OperationPhase phase) => phase == OperationPhase.TimedOut ? "failed" : phase.ToString().ToLowerInvariant();
+    private static string Wire(OperationPhase phase) => phase == OperationPhase.TimedOut ? "unknown" : phase.ToString().ToLowerInvariant();
 }
 
 internal static class ApiOperations

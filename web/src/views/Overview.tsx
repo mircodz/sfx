@@ -3,6 +3,8 @@ import { api } from "../lib/api";
 import { count, metricName, number, plural, when } from "../lib/format";
 import { byHealth, isUnhealthy } from "../lib/health";
 import { useOperations } from "../lib/operations";
+import { activityStatus, operationStatus } from "../lib/outcomes";
+import type { Status } from "../lib/types";
 import { useResource } from "../lib/resource";
 import { href } from "../lib/router";
 import { useEventsAvailable } from "../lib/session";
@@ -64,14 +66,14 @@ export function Overview() {
                 // One line per change: running ones from this connection, then the log, where a change can have a
                 // "requested" and a "done" line; keep the newest line per change.
                 const seen = new Set(operations.map((o) => o.title));
-                const logged: { time: string; title: string; status: "Done" | "Failed" | "In progress" }[] = [];
+                const logged: { time: string; title: string; status: Status }[] = [];
                 for (const e of activity.data ?? []) {
                     if (seen.has(e.action)) continue;
                     seen.add(e.action);
-                    logged.push({ time: e.time, title: e.action, status: e.succeeded ? "Done" : "Failed" });
+                    logged.push({ time: e.time, title: e.action, status: activityStatus(e) });
                 }
                 const recent = [
-                    ...operations.map((o) => ({ time: o.started, title: o.title, status: o.state === "running" ? ("In progress" as const) : o.state === "done" ? ("Done" as const) : ("Failed" as const) })),
+                    ...operations.map((o) => ({ time: o.started, title: o.title, status: operationStatus(o) })),
                     ...logged,
                 ]
                     .sort((x, y) => new Date(y.time).getTime() - new Date(x.time).getTime())
