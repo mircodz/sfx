@@ -1,7 +1,9 @@
+using System.Globalization;
 using System.Text;
 using Cellar.Terminal;
 using Cellar.Widgets;
 using Microsoft.ServiceFabric.Common;
+using Microsoft.ServiceFabric.Common.Exceptions;
 using Sfx.Core;
 using Sfx.Core.Actions;
 using Sfx.Core.Auth;
@@ -414,6 +416,61 @@ otes.txt", "notes.txt", false, 12, null, null, null, false)));
 
         await tui.Until(() => cluster.CallsTo("EnableNodeAsync").Count == 2, "both nodes");
         Assert.True(started);
+    }
+
+    [Fact]
+    public async Task Marked_nodes_restart_one_at_a_time_each_settled_before_the_next()
+    {
+        TuiHarness? tui = null;
+        string[]? logOnSecond = null;
+        var cluster = new FakeCluster()
+            .OnCall("RestartNodeAsync", args => logOnSecond ??= args[0]!.ToString() == "_Node_1" ? tui!.Log : null)
+            .On("GetNodeInfoAsync", args => UpSinceNow(args[0]!.ToString()!));
+        using (tui = new TuiHarness(cluster))
+        {
+            await RestartAll(tui, "_Node_0", "_Node_1");
+
+            var batch = await Finished(tui);
+            Assert.Equal((ActivityState.Succeeded, "2 of 2 done"), (batch.State, batch.Message));
+            Assert.Contains("Restart _Node_0\tdone", string.Join('\n', logOnSecond!), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task A_batch_stops_at_a_change_it_can_no_longer_follow_and_says_it_may_still_be_running()
+    {
+        FakeCluster cluster = null!;
+        cluster = new FakeCluster()
+            .OnCall("RestartNodeAsync")
+            .On("GetNodeInfoAsync", args => cluster.CallsTo("RestartNodeAsync").Count == 0
+                ? UpSinceNow(args[0]!.ToString()!)
+                : throw new ServiceFabricException("… Response Error Code Forbidden"));
+        using var tui = new TuiHarness(cluster);
+
+        await RestartAll(tui, "_Node_0", "_Node_1");
+
+        var batch = await Finished(tui);
+        Assert.Equal(ActivityState.Canceled, batch.State);
+        Assert.Equal("Stopped watching Restart _Node_0; it may still be running (0 of 2 done)", batch.Message);
+        Assert.Single(cluster.CallsTo("RestartNodeAsync"));
+    }
+
+    private static NodeInfo UpSinceNow(string name) =>
+        new(name: new NodeName(name), nodeStatus: NodeStatus.Up, instanceId: "1", nodeUpTimeInSeconds: "0");
+
+    private static async Task RestartAll(TuiHarness tui, params string[] nodes)
+    {
+        var restart = await tui.Ui(() => tui.Shell.Views.NodeActions().Single(a => a.Id == "node.restart"));
+        await tui.Ui(() => restart.RunAll!(nodes.Select(n => Node(n)).ToList(), null, () => { }));
+        await tui.Dialog<ConfirmDialog>();
+        tui.Type(nodes.Length.ToString(CultureInfo.InvariantCulture));
+        tui.Type("\r");
+    }
+
+    private static async Task<ActivitySnapshot> Finished(TuiHarness tui)
+    {
+        await tui.Until(() => tui.Shell.Activity.Tasks.Snapshot().Any(t => t.State != ActivityState.Running), "the batch to end");
+        return await tui.Ui(() => tui.Shell.Activity.Tasks.Snapshot().Single());
     }
 
     [Fact]

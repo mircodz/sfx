@@ -325,7 +325,10 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
         });
     }
 
-    /// <summary>One after another as one task in the strip, stopping at the first that fails.</summary>
+    /// <summary>
+    /// One after another as one task in the strip, each settled before the next starts; stops at the first that fails
+    /// or is no longer followed.
+    /// </summary>
     private void RunAll(ActionDef action, IReadOnlyList<Args> targets, Dictionary<string, string> inputs, string title)
     {
         var task = shell.Activity.Start(Context, title);
@@ -334,21 +337,44 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
         {
             for (var i = 0; i < targets.Count; i++)
             {
-                var each = action.Describe(targets[i], new Args(inputs));
-                task.Report((double)i / targets.Count, $"{i} of {targets.Count} done; {each}");
-                try
+                var target = targets[i];
+                if (!await NextAsync(task, () => runner(action, target, inputs), action.Describe(target, new Args(inputs)), i, targets.Count))
                 {
-                    await runner(action, targets[i], inputs);
-                }
-                catch (Exception ex)
-                {
-                    Failed(task, each, ex, $" ({i} of {targets.Count} done)");
                     return;
                 }
             }
             task.Succeed($"{targets.Count} of {targets.Count} done");
             Dialogs.Post(() => shell.Changed(session));
         });
+    }
+
+    /// <summary>Runs the <paramref name="index"/>th of a batch until it settles; false, with the task ended, when the batch stops there.</summary>
+    private async Task<bool> NextAsync(ActivityTask task, Func<Task<Operation>> run, string each, int index, int count)
+    {
+        var done = $"{index} of {count} done";
+        task.Report((double)index / count, $"{done}; {each}");
+        Operation? last;
+        try
+        {
+            last = await SettledAsync(await run(), running => task.Report((index + (running.Progress ?? 0)) / count, $"{done}; {each}"));
+        }
+        catch (Exception ex)
+        {
+            Failed(task, each, ex.GetBaseException().Message, $" ({done})");
+            return false;
+        }
+        switch (last?.Phase)
+        {
+            case OperationPhase.Done:
+                return true;
+            case OperationPhase.Failed:
+                Failed(task, each, last.Detail ?? "failed", $" ({done})");
+                return false;
+            default:
+                task.Cancel($"Stopped watching {each}; it may still be running ({done})");
+                Dialogs.Post(() => shell.Changed(session));
+                return false;
+        }
     }
 
     /// <summary>Runs an action with the power the screen has now as the gate, and its confirmation already answered.</summary>
@@ -375,13 +401,7 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
     private async Task FollowAsync(Operation operation, ActivityTask task)
     {
         Dialogs.Post(() => shell.Changed(session));
-        while (Latest(operation) is { Phase: OperationPhase.Running } running)
-        {
-            task.Report(running.Progress, running.Detail ?? "requested");
-            await Task.Delay(FollowEvery);
-        }
-
-        var last = Latest(operation);
+        var last = await SettledAsync(operation, running => task.Report(running.Progress, running.Detail ?? "requested"));
         switch (last?.Phase)
         {
             case OperationPhase.Done:
@@ -397,11 +417,28 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
         Dialogs.Post(() => shell.Changed(session));
     }
 
+    /// <summary>The operation once the session says it has ended, reported to <paramref name="running"/> each second till then.</summary>
+    private async Task<Operation?> SettledAsync(Operation operation, Action<Operation> running)
+    {
+        while (Latest(operation) is { Phase: OperationPhase.Running } now)
+        {
+            running(now);
+            // Woken as soon as it ends when the session follows it, else (an upload) at the next tick.
+            var tick = Task.Delay(FollowEvery);
+            if ((await session.WhenFinishedAsync(now, FollowEvery, CancellationToken.None)).Phase == OperationPhase.Running)
+            {
+                await tick;
+            }
+        }
+        return Latest(operation);
+    }
+
     private Operation? Latest(Operation operation) => session.GetOperations().FirstOrDefault(o => o.Id == operation.Id);
 
-    private void Failed(ActivityTask task, string title, Exception ex, string progress = "")
+    private void Failed(ActivityTask task, string title, Exception ex) => Failed(task, title, ex.GetBaseException().Message);
+
+    private void Failed(ActivityTask task, string title, string message, string progress = "")
     {
-        var message = ex.GetBaseException().Message;
         task.Fail($"{message}{progress}");
         Dialogs.Post(() =>
         {
