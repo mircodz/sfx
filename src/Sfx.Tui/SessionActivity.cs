@@ -40,7 +40,7 @@ public sealed class SessionActivity(ActionLog log, TimeProvider? clock = null)
         var now = Tasks.Clock.GetUtcNow();
         var session = Tasks.Snapshot().Select(task => Row(task, now)).ToList();
         var earlier = log.ReadLast()
-            .Where(entry => !session.Any(row => row.Context == entry.Context && row.Action == entry.Action && entry.Time >= row.Time - LoggedWithin))
+            .Where(entry => !session.Any(row => Logged(row, entry)))
             .Select(entry => new ActivityRow(
                 entry.Time,
                 entry.Context,
@@ -51,6 +51,15 @@ public sealed class SessionActivity(ActionLog log, TimeProvider? clock = null)
                 entry.User));
         return session.Concat(earlier).OrderByDescending(row => row.Time).ToList();
     }
+
+    /// <summary>Whether the log entry is the row's own: written by this front end, for the same change, while the row's task ran.</summary>
+    private bool Logged(ActivityRow row, ActionLogEntry entry) =>
+        row.Context == entry.Context
+        && row.Action == entry.Action
+        && row.User == entry.User
+        && log.Via == entry.Via
+        && entry.Time >= row.Time - LoggedWithin
+        && entry.Time <= row.Time + row.Took + LoggedWithin;
 
     private ActivityRow Row(ActivitySnapshot task, DateTimeOffset now) =>
         new(

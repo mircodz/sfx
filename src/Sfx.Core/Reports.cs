@@ -143,6 +143,8 @@ public sealed class ActionLog(string path, string? via = null)
 
     public string Path => path;
 
+    public string? Via => via;
+
     public ActionLogEntry Append(string context, string endpoint, string action, string outcome)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!);
