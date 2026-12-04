@@ -237,7 +237,12 @@ public sealed class CliTests : IDisposable
         var cluster = Cluster();
         var session = cluster.Connection();
         var store = ContextStore.Load(Path.Combine(_scratch, "config.toml"));
-        var host = new UiHost(session, store, new ClusterConnector(BuiltInAuth.Providers), new ActionLog(Path.Combine(_scratch, "actions.log")), "0.0.0");
+        var host = new UiHost(
+            session,
+            store,
+            new SessionPool(new ClusterConnector(BuiltInAuth.Providers)),
+            new ActionLog(Path.Combine(_scratch, "actions.log")),
+            "0.0.0");
         // The CLI offers every action, as the browser does with power on.
         host.Current.Power = true;
         using var stop = new CancellationTokenSource();

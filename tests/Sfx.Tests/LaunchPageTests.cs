@@ -67,7 +67,7 @@ public class LaunchPageTests
         var session = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(null!));
         var store = ContextStore.Load(Path.Combine(Path.GetTempPath(), $"sfx-launch-{Guid.NewGuid():N}.toml"));
         var log = new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-launch-{Guid.NewGuid():N}.log"));
-        var host = new UiHost(session, store, new ClusterConnector(BuiltInAuth.Providers), log, "0.0.0");
+        var host = new UiHost(session, store, new SessionPool(new ClusterConnector(BuiltInAuth.Providers)), log, "0.0.0");
         var opened = new List<string>();
         using var stop = new CancellationTokenSource();
         var server = WebServer.RunAsync(host, new WebOptions(port, OpenBrowser: true, Token: Token), opened.Add, stop.Token);

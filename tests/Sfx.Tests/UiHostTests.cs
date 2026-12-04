@@ -1,3 +1,4 @@
+using System.Net;
 using Microsoft.AspNetCore.Http;
 using Sfx.Core;
 using Sfx.Core.Auth;
@@ -15,7 +16,7 @@ public class UiHostTests
         var context = store.Find(current) ?? new ClusterContext(current, "localhost", [], new AuthOptions());
         var session = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(null!));
         var log = new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-host-{Guid.NewGuid():N}.log"));
-        return (new UiHost(session, store, new ClusterConnector(BuiltInAuth.Providers), log, "0.0.0", readOnly), store);
+        return (new UiHost(session, store, new SessionPool(new ClusterConnector(BuiltInAuth.Providers)), log, "0.0.0", readOnly), store);
     }
 
     private const string Config = """
@@ -140,10 +141,7 @@ public class UiHostTests
         var (host, _) = Host(Config.Replace("prod-weu:19080", "127.0.0.1:1"));
 
         host.Switch("prod-weu");
-        for (var i = 0; i < 100 && host.Contexts().Connecting?.Error is null; i++)
-        {
-            await Task.Delay(100);
-        }
+        await Until(() => host.Contexts().Connecting?.Error is not null);
 
         var contexts = host.Contexts();
         Assert.Equal("dev", contexts.Current);
@@ -152,5 +150,84 @@ public class UiHostTests
 
         host.Dismiss();
         Assert.Null(host.Contexts().Connecting);
+    }
+
+    /// <summary>A host on dev whose pool keeps a connection to dev and to prod-weu, both through <paramref name="gateway"/>.</summary>
+    private static async Task<(UiHost Host, SessionPool Pool)> Pooled(StubGateway gateway, string toml = Config)
+    {
+        var (_, store) = Host(toml);
+        var pool = new SessionPool(new ClusterConnector([.. BuiltInAuth.Providers, gateway]));
+        Task<ClusterSession> Connect(string name) => pool.GetAsync(store.Resolve(store.Find(name)!).Context, _ => Task.CompletedTask, CancellationToken.None);
+        await Connect("prod-weu");
+        var dev = await Connect("dev");
+        return (new UiHost(dev, store, pool, new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-host-{Guid.NewGuid():N}.log")), "0.0.0"), pool);
+    }
+
+    [Fact]
+    public async Task Switching_back_to_a_kept_connection_is_immediate_and_brings_back_its_session_as_saved()
+    {
+        var gateway = new StubGateway();
+        var (host, _) = await Pooled(gateway, Config.Replace("endpoint = \"localhost\"", "endpoint = \"localhost\"\npower = true"));
+        var dev = host.Current;
+        dev.Power = false;
+
+        host.Switch("prod-weu");
+        var prod = host.Current;
+        host.Switch("dev");
+
+        Assert.Equal("prod-weu", prod.Context.Name);
+        Assert.Same(dev, host.Current);
+        Assert.True(dev.Power);
+        Assert.Null(host.Contexts().Connecting);
+        Assert.Equal(dev.Id, host.Contexts().Session);
+        host.Expect(dev, From(dev.Id));
+        var ex = Assert.Throws<SfxException>(() => host.Expect(dev, From(prod.Id)));
+        Assert.Equal("This tab is on prod-weu but sfx ui switched to dev. Reload to continue.", ex.Message);
+        Assert.Equal(2, gateway.Connections.Count);
+    }
+
+    [Fact]
+    public async Task A_switch_to_a_connection_not_kept_shows_it_connecting_until_connected()
+    {
+        var gateway = new StubGateway();
+        var (host, _) = await Pooled(gateway, Config + "\n[contexts.test]\nendpoint = \"test:19080\"\n");
+        var open = new TaskCompletionSource();
+        gateway.Open = open.Task;
+
+        host.Switch("test");
+
+        Assert.Equal("dev", host.Current.Context.Name);
+        Assert.Equal("test", host.Contexts().Connecting?.Context);
+        Assert.Equal(409, WebServer.StatusOf(Assert.Throws<SfxException>(() => host.Switch("prod-weu")).Kind));
+        open.SetResult();
+        await Until(() => host.Current.Context.Name == "test");
+        Assert.Null(host.Contexts().Connecting);
+    }
+
+    [Fact]
+    public async Task A_kept_connection_the_cluster_turns_down_is_reported_like_a_failed_switch()
+    {
+        var gateway = new StubGateway();
+        var (host, pool) = await Pooled(gateway);
+        var lost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        pool.Lost += (_, _) => lost.TrySetResult();
+        gateway.Status = HttpStatusCode.Forbidden;
+
+        host.Switch("prod-weu");
+        await lost.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var connecting = host.Contexts().Connecting;
+        Assert.Equal("prod-weu", connecting?.Context);
+        Assert.StartsWith("Lost prod-weu: ", connecting?.Error);
+        Assert.EndsWith("Switch to it again to reconnect.", connecting?.Error);
+    }
+
+    private static async Task Until(Func<bool> condition)
+    {
+        for (var i = 0; i < 100 && !condition(); i++)
+        {
+            await Task.Delay(100);
+        }
+        Assert.True(condition());
     }
 }

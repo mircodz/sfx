@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Sfx.Core;
 
 namespace Sfx.Web;
@@ -32,17 +33,37 @@ public sealed record ContextsDto(
 
 /// <summary>
 /// Connecting runs in the background so sign-in (e.g. a device code) can show in the browser; the current cluster stays
-/// in use until the new one is ready, and stays if it fails.
+/// in use until the new one is ready, and stays if it fails. A connection the pool kept is switched to at once.
 /// </summary>
-/// <param name="readOnly">--readonly: every context connected in this run is read-only, not just the first.</param>
-public sealed class UiHost(ClusterSession initial, ContextStore store, ClusterConnector connector, ActionLog log, string version, bool readOnly = false)
+public sealed class UiHost
 {
+    private readonly ContextStore _store;
+    private readonly SessionPool _pool;
+    private readonly ActionLog _log;
+    private readonly string _version;
+    private readonly bool _readOnly;
     private readonly Lock _lock = new();
-    private UiSession _current = new(initial, log, version, Labelled(store, initial.Context));
+    private UiSession _current;
     private Connecting? _connecting;
+
+    // One per connection, so switching back to a kept one finds its caches and its id; it goes with the connection.
+    private readonly ConditionalWeakTable<ClusterSession, UiSession> _sessions = [];
 
     // Every connection of this run by id, to tell a tab which context it's still showing.
     private readonly Dictionary<string, string> _shown = [];
+
+    /// <param name="readOnly">--readonly: every context connected in this run is read-only, not just the first.</param>
+    public UiHost(ClusterSession initial, ContextStore store, SessionPool pool, ActionLog log, string version, bool readOnly = false)
+    {
+        _store = store;
+        _pool = pool;
+        _log = log;
+        _version = version;
+        _readOnly = readOnly;
+        _current = new UiSession(initial, log, version, Labelled(store, initial.Context));
+        _sessions.Add(initial, _current);
+        pool.Lost += OnLost;
+    }
 
     private sealed class Connecting(string context)
     {
@@ -68,7 +89,7 @@ public sealed class UiHost(ClusterSession initial, ContextStore store, ClusterCo
     {
         lock (_lock)
         {
-            var saved = store.Contexts.Select(c => Dto(Resolve(c), saved: true)).ToList();
+            var saved = _store.Contexts.Select(c => Dto(Resolve(c), saved: true)).ToList();
             if (saved.All(c => !c.Name.Equals(_current.Context.Name, StringComparison.OrdinalIgnoreCase)))
             {
                 saved.Insert(0, Dto(new ResolvedContext(_current.Context, null, null), saved: false));
@@ -78,56 +99,73 @@ public sealed class UiHost(ClusterSession initial, ContextStore store, ClusterCo
                 _current.Context.Name,
                 _current.Id,
                 saved,
-                store.Folders.Select(f => new FolderDto(f.Path, f.Label, f.Color, f.ReadOnly)).ToList(),
+                _store.Folders.Select(f => new FolderDto(f.Path, f.Label, f.Color, f.ReadOnly)).ToList(),
                 connecting is null ? null : new ConnectingDto(connecting.Context, [.. connecting.Messages], connecting.Error),
-                Home(store.Path));
+                Home(_store.Path));
         }
     }
 
-    /// <summary>Starts connecting to a saved context; switches once connected.</summary>
+    /// <summary>Switches to a saved context: at once if its connection is kept, else once connected.</summary>
     public void Switch(string name)
     {
-        var saved = store.Find(name) ?? throw SfxException.NotFound($"No context named '{name}'. Add it with 'sfx context add'.");
+        var saved = _store.Find(name) ?? throw SfxException.NotFound($"No context named '{name}'. Add it with 'sfx context add'.");
         var resolved = Resolve(saved);
-        var context = resolved.Context;
-        Connecting connecting;
         lock (_lock)
         {
             if (_connecting is { Done: false, Error: null } busy)
             {
                 throw SfxException.Conflict($"Still connecting to {busy.Context}. Wait for it, then switch.");
             }
-            connecting = new Connecting(name);
-            _connecting = connecting;
+            var connecting = new Connecting(name);
+            var session = _pool.GetAsync(resolved.Context, message => Notify(connecting, message), CancellationToken.None);
+            _connecting = session.IsCompletedSuccessfully ? null : connecting;
+            _ = SwitchAsync(session, resolved, connecting);
         }
+    }
 
-        _ = Task.Run(async () =>
+    private Task Notify(Connecting connecting, string message)
+    {
+        lock (_lock)
         {
-            try
-            {
-                var session = await connector.ConnectAsync(context, message =>
-                {
-                    lock (_lock)
-                    {
-                        connecting.Messages.Add(message);
-                    }
-                    return Task.CompletedTask;
-                }, CancellationToken.None);
+            connecting.Messages.Add(message);
+        }
+        return Task.CompletedTask;
+    }
 
-                lock (_lock)
-                {
-                    Use(new UiSession(session, log, version, resolved));
-                    connecting.Done = true;
-                }
-            }
-            catch (Exception ex)
+    private async Task SwitchAsync(Task<ClusterSession> connect, ResolvedContext resolved, Connecting connecting)
+    {
+        try
+        {
+            var cluster = await connect;
+            lock (_lock)
             {
-                lock (_lock)
-                {
-                    connecting.Error = $"Couldn't connect to {name}: {ClusterConnector.Describe(ex).TrimEnd('.')}. Still on {_current.Context.Name}.";
-                }
+                var session = _sessions.GetValue(cluster, c => new UiSession(c, _log, _version, resolved));
+                session.Reset(resolved);
+                Use(session);
+                connecting.Done = true;
             }
-        });
+        }
+        catch (Exception ex)
+        {
+            lock (_lock)
+            {
+                connecting.Error = $"Couldn't connect to {connecting.Context}: {ClusterConnector.Describe(ex).TrimEnd('.')}. Still on {_current.Context.Name}.";
+            }
+        }
+    }
+
+    /// <summary>The kept connection in use failed its check: says so as a failed switch does; switching to it again reconnects.</summary>
+    private void OnLost(ClusterSession cluster, Exception ex)
+    {
+        lock (_lock)
+        {
+            // While switching away from it, the switch says how it went.
+            if (_current.Cluster == cluster && _connecting is not { Done: false, Error: null })
+            {
+                var name = cluster.Context.Name;
+                _connecting = new Connecting(name) { Error = $"Lost {name}: {ClusterConnector.Describe(ex).TrimEnd('.')}. Switch to it again to reconnect." };
+            }
+        }
     }
 
     internal void Use(UiSession session)
@@ -185,8 +223,8 @@ public sealed class UiHost(ClusterSession initial, ContextStore store, ClusterCo
     /// <summary>A saved context as it connects in this run: folder rules apply, and so does --readonly.</summary>
     internal ResolvedContext Resolve(ClusterContext saved)
     {
-        var resolved = store.Resolve(saved);
-        return readOnly ? resolved with { Context = resolved.Context with { ReadOnly = true, Power = false } } : resolved;
+        var resolved = _store.Resolve(saved);
+        return _readOnly ? resolved with { Context = resolved.Context with { ReadOnly = true, Power = false } } : resolved;
     }
 
     private static ContextDto Dto(ResolvedContext r, bool saved)

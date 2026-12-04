@@ -10,11 +10,12 @@ namespace Sfx.Web;
 public sealed partial class UiSession(ClusterSession session, ActionLog log, string version, ResolvedContext? resolved = null)
     : ActionSession(session, log)
 {
-    /// <summary>This connection, as tabs know it: a switch, even back to the same context, makes a new one.</summary>
+    /// <summary>This connection, as tabs know it: switching back to it keeps it, a new connection to the same context doesn't.</summary>
     public string Id { get; } = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
 
-    public string? Label => resolved?.Label;
-    public string? Color => resolved?.Color;
+    private ResolvedContext? _resolved = resolved;
+    public string? Label => _resolved?.Label;
+    public string? Color => _resolved?.Color;
     public DeployedQueries Deployed { get; } = new(session.Queries.Client);
     public UpgradeQueries Upgrades { get; } = new(session.Queries);
     public EventQueries Events { get; } = new(session.Queries);
@@ -22,7 +23,16 @@ public sealed partial class UiSession(ClusterSession session, ActionLog log, str
     public string Version => version;
 
     /// <summary>Whether the riskiest actions are offered; starts as the context says, then toggled from the browser.</summary>
-    public bool Power { get; set; } = !session.Context.ReadOnly && session.Context.Power;
+    public bool Power { get; set; } = SavedPower(session.Context);
+
+    /// <summary>Switched to again: power as saved, and its folder's label and color as they are now.</summary>
+    internal void Reset(ResolvedContext resolved)
+    {
+        _resolved = resolved;
+        Power = SavedPower(resolved.Context);
+    }
+
+    private static bool SavedPower(ClusterContext context) => !context.ReadOnly && context.Power;
 
     public async Task<bool> HasEventStoreAsync(CancellationToken cancellationToken) =>
         (await GetSystemServicesAsync(cancellationToken)).EventStore;
