@@ -94,12 +94,7 @@ public static class Targets
         return target;
     }
 
-    public static Dictionary<string, string> StoreFile(string path, string name) => new()
-    {
-        ["path"] = path,
-        ["name"] = name,
-        ["entry"] = "file",
-    };
+    public static Dictionary<string, string> StoreFile(string path, string name) => new() { ["path"] = path, ["name"] = name, ["entry"] = "file" };
 
     /// <param name="package">The package it holds; null when it holds none or that isn't known.</param>
     /// <param name="lookedIn">Whether it was looked into for a package; only top-level folders are.</param>
