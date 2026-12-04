@@ -39,6 +39,7 @@ public static class LifecycleActions
                 .. Defaults(t).Select(kv => new ActionInputDto(ParameterPrefix + kv.Key, kv.Key, "text", Default: kv.Value)),
             ],
             Form: true,
+            Check: (s, t, i, ct) => s.Lifecycle.CheckParametersAsync(t["typeName"], t["version"], Parameters(t, i), ct),
             Follow: (s, _, i, _) => async ct =>
             {
                 var id = ClusterInspector.IdOf(ApplicationLifecycle.ApplicationName(i["name"]));
@@ -56,6 +57,7 @@ public static class LifecycleActions
             // While applications use it the cluster refuses, so it isn't offered; the row lists them.
             Applies: t => t["inUse"] == "false" && t["status"] is nameof(ApplicationTypeStatus.Available) or nameof(ApplicationTypeStatus.Failed),
             ConfirmText: t => t["version"],
+            Check: (s, t, _, ct) => s.Lifecycle.CheckUnprovisionAsync(t["typeName"], t["version"], ct),
             Follow: (s, t, _, _) => async ct => Settle.TypeUnprovisioned(
                 (await s.Queries.GetApplicationTypesAsync(ct)).FirstOrDefault(x => x.Name == t["typeName"] && x.Version == t["version"]))),
 
@@ -89,6 +91,7 @@ public static class LifecycleActions
                 ];
             },
             Form: true,
+            Check: (s, t, i, ct) => s.Lifecycle.CheckServiceAsync(t["applicationId"], NewService(t, i), ct),
             Follow: (s, t, i, _) => async ct =>
             {
                 var id = ClusterInspector.IdOf(ServiceName(t["name"], i["name"]));
@@ -150,6 +153,7 @@ public static class LifecycleActions
             "Types already provisioned from it keep working; it can't be provisioned again without uploading it.",
             Applies: t => ImageStore.Normalize(t["path"]).Length > 0 && !ImageStore.IsReserved(t["path"]),
             ConfirmText: t => t["name"],
+            Check: (s, t, _, ct) => s.ImageStore.CheckDeleteAsync(t["path"], ct),
             Follow: (s, t, _, _) => async ct => Settle.Gone(await s.ImageStore.ExistsAsync(t["path"], ct))),
 
         new(

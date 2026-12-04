@@ -157,6 +157,31 @@ public class ApplicationLifecycleTests
     }
 
     [Fact]
+    public async Task A_dry_run_of_an_upgrade_refuses_what_the_upgrade_would()
+    {
+        var cluster = Shop();
+        var target = new Args(new Dictionary<string, string>
+        {
+            ["applicationId"] = "shop",
+            ["name"] = "fabric:/shop",
+            ["typeName"] = "ShopType",
+            ["version"] = "1.0.0",
+        });
+        var inputs = new Args(new Dictionary<string, string>
+        {
+            ["version"] = "2.0.0",
+            ["mode"] = "monitored-rollback",
+            ["param:Counter_PartitionCount"] = "4",
+        });
+
+        var ex = await Assert.ThrowsAsync<SfxException>(
+            () => new ActionRunner(cluster.Session()).DescribeAsync("application.upgrade", target, inputs, _ => { }, _ => true, default));
+
+        Assert.StartsWith("Counter_PartitionCount sets how Counter is partitioned (PartitionCount)", ex.Message);
+        Assert.Empty(cluster.CallsTo("StartApplicationUpgradeAsync"));
+    }
+
+    [Fact]
     public async Task An_upgrade_says_to_scale_when_the_cluster_cannot_change_default_services()
     {
         var cluster = Shop(defaultServicesUpgrade: false);

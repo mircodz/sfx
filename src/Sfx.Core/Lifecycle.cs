@@ -28,6 +28,9 @@ public sealed record ApplicationUpgradeRequest(
     IReadOnlyCollection<string>? Reset = null,
     UpgradePolicy? Policy = null);
 
+/// <summary>What a checked application upgrade sends: the application's name, its parameters, and the target version's manifest.</summary>
+public sealed record CheckedUpgrade(string Name, IReadOnlyDictionary<string, string> Parameters, string TargetManifest);
+
 /// <summary>The parameters an application upgrade sends, and today's ones it drops because the target version doesn't define them.</summary>
 public sealed record UpgradeParameters(IReadOnlyDictionary<string, string> Parameters, IReadOnlyList<string> Dropped);
 
@@ -60,6 +63,16 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
     /// <summary>Removes a provisioned type version. Refuses while applications still use it, naming them.</summary>
     public async Task UnprovisionAsync(string typeName, string typeVersion, CancellationToken cancellationToken)
     {
+        await CheckUnprovisionAsync(typeName, typeVersion, cancellationToken);
+        await client.ApplicationTypes.UnprovisionApplicationTypeAsync(
+            typeName,
+            new UnprovisionApplicationTypeDescriptionInfo(typeVersion, async: true),
+            cancellationToken: cancellationToken);
+    }
+
+    /// <summary>Refuses what <see cref="UnprovisionAsync"/> would, changing nothing: a version applications still use.</summary>
+    public async Task CheckUnprovisionAsync(string typeName, string typeVersion, CancellationToken cancellationToken)
+    {
         var users = (await _queries.GetApplicationsAsync(cancellationToken))
             .Where(a => a.TypeName == typeName && a.TypeVersion == typeVersion)
             .Select(a => a.Name)
@@ -69,10 +82,6 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
             throw SfxException.Conflict(
                 $"{typeName} {typeVersion} is still used by {string.Join(", ", users)}. Upgrade or delete {(users.Count == 1 ? "it" : "them")} first.");
         }
-        await client.ApplicationTypes.UnprovisionApplicationTypeAsync(
-            typeName,
-            new UnprovisionApplicationTypeDescriptionInfo(typeVersion, async: true),
-            cancellationToken: cancellationToken);
     }
 
     /// <summary>
@@ -88,14 +97,24 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         CancellationToken cancellationToken)
     {
         var applicationName = ApplicationName(name);
+        await CheckParametersAsync(typeName, typeVersion, parameters, cancellationToken);
+        await client.Applications.CreateApplicationAsync(
+            new ApplicationDescription(new ApplicationName(applicationName), typeName, typeVersion, parameters),
+            cancellationToken: cancellationToken);
+    }
+
+    /// <summary>Refuses a type version that isn't provisioned, or a parameter it doesn't define.</summary>
+    public async Task CheckParametersAsync(
+        string typeName,
+        string typeVersion,
+        IReadOnlyDictionary<string, string> parameters,
+        CancellationToken cancellationToken)
+    {
         var defaults = await DefaultsAsync(typeName, typeVersion, cancellationToken);
         if (parameters.Keys.FirstOrDefault(k => !defaults.ContainsKey(k)) is { } unknown)
         {
             throw SfxException.Invalid($"{typeName} {typeVersion} has no parameter '{unknown}'.");
         }
-        await client.Applications.CreateApplicationAsync(
-            new ApplicationDescription(new ApplicationName(applicationName), typeName, typeVersion, parameters),
-            cancellationToken: cancellationToken);
     }
 
     /// <summary>The parameters the application sets; the others take its version's defaults.</summary>
@@ -116,6 +135,32 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
     /// service, or any while EnableDefaultServicesUpgrade is off.
     /// </summary>
     public async Task UpgradeAsync(string applicationId, ApplicationUpgradeRequest request, CancellationToken cancellationToken)
+    {
+        var upgrade = await CheckUpgradeAsync(applicationId, request, cancellationToken);
+        try
+        {
+            await _operations.UpgradeApplicationAsync(
+                applicationId,
+                upgrade.Name,
+                request.TargetVersion,
+                upgrade.Parameters,
+                request.Plan.Mode,
+                request.Plan.OnFailure,
+                request.Policy,
+                upgrade.TargetManifest,
+                cancellationToken);
+        }
+        catch (Exception ex) when (DefaultServices.IsRefusal(ex))
+        {
+            throw SfxException.Conflict(
+                $"The cluster refused: version {request.TargetVersion} changes a default service, and this cluster doesn't let upgrades " +
+                "change default services (ClusterManager/EnableDefaultServicesUpgrade is off, see aka.ms/upgrade-defaultservices).",
+                ex);
+        }
+    }
+
+    /// <summary>Refuses what <see cref="UpgradeAsync"/> would, changing nothing; returns what the upgrade sends.</summary>
+    public async Task<CheckedUpgrade> CheckUpgradeAsync(string applicationId, ApplicationUpgradeRequest request, CancellationToken cancellationToken)
     {
         request.Policy?.Require(request.Plan.Monitored, cluster: false);
         var version = request.TargetVersion;
@@ -160,27 +205,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
                         : "Turn that setting on, or change the service directly."));
             }
         }
-
-        try
-        {
-            await _operations.UpgradeApplicationAsync(
-                applicationId,
-                name,
-                version,
-                parameters,
-                request.Plan.Mode,
-                request.Plan.OnFailure,
-                request.Policy,
-                targetManifest,
-                cancellationToken);
-        }
-        catch (Exception ex) when (DefaultServices.IsRefusal(ex))
-        {
-            throw SfxException.Conflict(
-                $"The cluster refused: version {version} changes a default service, and this cluster doesn't let upgrades " +
-                "change default services (ClusterManager/EnableDefaultServicesUpgrade is off, see aka.ms/upgrade-defaultservices).",
-                ex);
-        }
+        return new CheckedUpgrade(name, parameters, targetManifest);
     }
 
     /// <summary>
@@ -262,14 +287,20 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
     /// </summary>
     public async Task CreateServiceAsync(string applicationId, NewService service, CancellationToken cancellationToken)
     {
+        var applicationName = await CheckServiceAsync(applicationId, service, cancellationToken);
+        await client.Services.CreateServiceAsync(applicationId, Description(applicationName, service), cancellationToken: cancellationToken);
+    }
+
+    /// <summary>Refuses what <see cref="CreateServiceAsync"/> would, changing nothing; returns the application's name.</summary>
+    public async Task<string> CheckServiceAsync(string applicationId, NewService service, CancellationToken cancellationToken)
+    {
         Check(service);
         var application = await _inspector.GetApplicationAsync(applicationId, cancellationToken);
-        var applicationName = application.Name?.ToString() ?? ClusterInspector.NameOf(applicationId);
         var types = await _queries.GetServiceTypesAsync(application.TypeName, application.TypeVersion, cancellationToken);
         var type = types.FirstOrDefault(t => t.Name == service.TypeName)
             ?? throw SfxException.Invalid($"{application.TypeName} {application.TypeVersion} has no service type {service.TypeName}.");
         CheckKind(type.Stateful, service);
-        await client.Services.CreateServiceAsync(applicationId, Description(applicationName, service), cancellationToken: cancellationToken);
+        return application.Name?.ToString() ?? ClusterInspector.NameOf(applicationId);
     }
 
     /// <summary>The description the cluster gets for a new service; relative names are put under the application.</summary>

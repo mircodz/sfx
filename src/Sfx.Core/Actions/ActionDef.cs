@@ -66,6 +66,10 @@ public delegate Task<(OperationPhase Phase, string Detail)> Probe(CancellationTo
 /// Replaces <paramref name="Describe"/> for actions that must ask the cluster to say what they do; it checks the inputs
 /// too, and refusing here logs nothing.
 /// </param>
+/// <param name="Check">
+/// Refuses, asking the cluster, what <paramref name="Run"/> or <paramref name="Start"/> would, before anything changes:
+/// run with the description, so a dry run and a confirmation refuse what the change would. Refusing here logs nothing.
+/// </param>
 /// <param name="Start">
 /// Replaces <paramref name="Run"/> and <paramref name="Follow"/> for actions that must look at the cluster before
 /// changing it; returns how to follow the change (null: done once requested).
@@ -91,6 +95,7 @@ public sealed record ActionDef(
     bool Form = false,
     bool NeedsFaultAnalysis = false,
     Func<ActionSession, Args, Args, CancellationToken, Task<string>>? Prepare = null,
+    Func<ActionSession, Args, Args, CancellationToken, Task>? Check = null,
     Func<ActionSession, Args, Args, CancellationToken, Task<Probe?>>? Start = null,
     Func<ActionSession, Args, Args, DateTime, Probe?>? Follow = null,
     TimeSpan? FollowFor = null,
@@ -99,9 +104,18 @@ public sealed record ActionDef(
     /// <summary>Destructive only where there's something to type: a cluster's rollback, not an application's.</summary>
     public Risk RiskOn(Args target) => Risk == Risk.Destructive && ConfirmText?.Invoke(target) is not null ? Risk.Destructive : Risk.Confirm;
 
-    /// <summary>The change as confirmed and logged, asking the cluster where the action must.</summary>
-    public async Task<string> DescribeAsync(ActionSession session, Args target, Args inputs, CancellationToken cancellationToken) =>
-        Prepare is { } prepare ? await prepare(session, target, inputs, cancellationToken) : Describe(target, inputs);
+    /// <summary>The change as confirmed and logged, after its checks, asking the cluster where the action must.</summary>
+    public async Task<string> DescribeAsync(ActionSession session, Args target, Args inputs, CancellationToken cancellationToken)
+    {
+        if (Check is { } check)
+        {
+            await check(session, target, inputs, cancellationToken);
+        }
+        return Prepare is { } prepare ? await prepare(session, target, inputs, cancellationToken) : Describe(target, inputs);
+    }
+
+    /// <summary>Whether confirming it asks the cluster first: to check, describe or note.</summary>
+    public bool AsksCluster => Check is not null || Prepare is not null || Notes is not null;
 
     public async Task<IReadOnlyList<string>> NotesAsync(ActionSession session, Args target, Args inputs, CancellationToken cancellationToken) =>
         Notes is { } notes ? await notes(session, target, inputs, cancellationToken) : [];

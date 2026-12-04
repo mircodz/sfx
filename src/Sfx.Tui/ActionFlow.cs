@@ -254,7 +254,7 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
     {
         try
         {
-            if (action.Prepare is null && action.Notes is null)
+            if (!action.AsksCluster)
             {
                 Confirm(action, target, inputs, details, action.Describe(target, new Args(inputs)), back);
             }

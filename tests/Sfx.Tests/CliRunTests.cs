@@ -183,17 +183,19 @@ public sealed class CliRunTests : IDisposable
         Assert.Equal((2, $"sfx: {error}\n"), (result.Code, result.Error));
     }
 
+    /// <summary>A cluster on 10.0, with 10.1 provisioned and no upgrade under way.</summary>
+    private static FakeCluster ClusterOn10() => Cluster()
+        .On("GetClusterVersionAsync", new ClusterVersion("10.0"))
+        .On("GetClusterHealthAsync", new ClusterHealth(HealthState.Ok))
+        .On("GetClusterManifestAsync", new ClusterManifest("<ClusterManifest xmlns=\"http://schemas.microsoft.com/2011/01/fabric\" Version=\"1.0\" />"))
+        .On("GetProvisionedFabricCodeVersionInfoListAsync", (IEnumerable<FabricCodeVersionInfo>)[new FabricCodeVersionInfo("10.1")])
+        .On("GetApplicationUpgradeAsync", new ApplicationUpgradeProgressInfo(upgradeState: UpgradeState.RollingForwardCompleted))
+        .On("GetClusterUpgradeProgressAsync", new ClusterUpgradeProgressObject(upgradeState: UpgradeState.RollingForwardCompleted));
+
     [Fact]
     public async Task Run_upgrades_the_cluster_with_its_own_health_limits_and_refuses_an_application_s()
     {
-        var cluster = Cluster()
-            .On("GetClusterVersionAsync", new ClusterVersion("10.0"))
-            .On("GetClusterHealthAsync", new ClusterHealth(HealthState.Ok))
-            .On("GetClusterManifestAsync", new ClusterManifest("<ClusterManifest xmlns=\"http://schemas.microsoft.com/2011/01/fabric\" Version=\"1.0\" />"))
-            .On("GetProvisionedFabricCodeVersionInfoListAsync", (IEnumerable<FabricCodeVersionInfo>)[new FabricCodeVersionInfo("10.1")])
-            .On("GetApplicationUpgradeAsync", new ApplicationUpgradeProgressInfo(upgradeState: UpgradeState.RollingForwardCompleted))
-            .On("GetClusterUpgradeProgressAsync", new ClusterUpgradeProgressObject(upgradeState: UpgradeState.RollingForwardCompleted))
-            .OnCall("StartClusterUpgradeAsync");
+        var cluster = ClusterOn10().OnCall("StartClusterUpgradeAsync");
 
         string[] upgrade = ["run", "cluster.upgrade", "cluster", "--arg", "codeVersion=10.1", "--yes", "--arg"];
 
@@ -205,6 +207,16 @@ public sealed class CliRunTests : IDisposable
         Assert.Equal(10, started.ClusterHealthPolicy.MaxPercentUnhealthyNodes);
         Assert.Equal(2, wrong.Code);
         Assert.StartsWith("sfx: cluster.upgrade takes no policy.maxPercentUnhealthyServices; it takes ", wrong.Error);
+    }
+
+    [Theory]
+    [InlineData(3, "sfx: Code version 9.9 isn't provisioned in this cluster.\n", "cluster.upgrade", "cluster", "codeVersion=9.9")]
+    [InlineData(2, "sfx: Must be more than 0.\n", "node.stop", "node/_Node_0", "seconds=0")]
+    public async Task A_dry_run_refuses_what_the_run_would(int code, string error, string action, string entity, string arg)
+    {
+        var result = await Run(Session(ClusterOn10()), "run", action, entity, "--arg", arg, "--dry-run");
+
+        Assert.Equal((code, error), (result.Code, result.Error));
     }
 
     [Fact]

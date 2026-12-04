@@ -70,6 +70,48 @@ public sealed class ActionRunnerTests
         Assert.Equal("Didn't finish within 1 second; check the cluster.", finished.Detail);
     }
 
+    [Theory]
+    [InlineData("type.unprovision", "OrdersType 1.0.0 is still used by fabric:/orders. Upgrade or delete it first.")]
+    [InlineData("type.create-application", "OrdersType 1.0.0 has no parameter 'Nope'.")]
+    [InlineData("application.create-service", "OrdersType 1.0.0 has no service type Web.")]
+    [InlineData("store.delete", "OrdersType 1.0.0 is still being provisioned from OrdersType_1.0.0; wait for it to finish.")]
+    [InlineData("cluster.upgrade", "Code version 9.9 isn't provisioned in this cluster.")]
+    [InlineData("node.stop", "Must be more than 0.")]
+    public async Task Describing_refuses_what_running_would_without_changing_anything(string id, string refusal)
+    {
+        static Args Of(params (string Key, string Value)[] values) => new(values.ToDictionary(v => v.Key, v => v.Value));
+        var orders = new ApplicationInfo("orders", new ApplicationName("fabric:/orders"), "OrdersType", "1.0.0");
+        var type = new ApplicationTypeInfo("OrdersType", "1.0.0", new Dictionary<string, string> { ["A"] = "1" }, ApplicationTypeStatus.Provisioning);
+        var cluster = new FakeCluster()
+            .Paged("GetApplicationInfoListAsync", orders)
+            .On("GetApplicationInfoAsync", orders)
+            .Paged("GetApplicationTypeInfoListAsync", type)
+            .Paged("GetApplicationTypeInfoListByNameAsync", type)
+            .On("GetServiceTypeInfoListAsync", (IEnumerable<ServiceTypeInfo>)[])
+            .On("GetClusterManifestAsync", new ClusterManifest("<ClusterManifest xmlns=\"http://schemas.microsoft.com/2011/01/fabric\" />"))
+            .On("GetProvisionedFabricCodeVersionInfoListAsync", (IEnumerable<FabricCodeVersionInfo>)[new FabricCodeVersionInfo("10.1")]);
+        var (target, inputs) = id switch
+        {
+            "type.unprovision" => (Of(("typeName", "OrdersType"), ("version", "1.0.0"), ("status", "Available"), ("inUse", "false")), Of()),
+            "type.create-application" => (
+                Of(("typeName", "OrdersType"), ("version", "1.0.0"), ("status", "Available"), ("default:A", "1")),
+                Of(("name", "fabric:/new"), ("param:Nope", "1"))),
+            "application.create-service" => (
+                Of(("applicationId", "orders"), ("name", "fabric:/orders"), ("serviceTypes", "Web=Stateless")),
+                Of(("name", "Svc"), ("type", "Web"), ("kind", "Stateless"), ("count", "1"), ("partitions", "1"), ("persisted", "no"))),
+            "store.delete" => (Of(("path", "OrdersType_1.0.0"), ("name", "OrdersType_1.0.0")), Of()),
+            "cluster.upgrade" => (Of(("name", "test"), ("azureManaged", "false")), Of(("codeVersion", "9.9"), ("mode", "monitored-rollback"))),
+            _ => (UpNode, Of(("seconds", "0"))),
+        };
+        var session = cluster.Session();
+        session.KnowSystemServices(new SystemServices(EventStore: false, RepairManager: false, FaultAnalysis: true));
+
+        var refused = await Assert.ThrowsAsync<SfxException>(() => new ActionRunner(session).DescribeAsync(id, target, inputs, _ => { }, _ => true, default));
+
+        Assert.Equal(refusal, refused.Message);
+        Assert.Empty(session.ReadLog(10));
+    }
+
     [Fact]
     public async Task A_follow_that_runs_out_logs_the_change_as_still_running_not_failed()
     {

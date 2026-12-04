@@ -464,7 +464,9 @@ public sealed class ActionFlowTests
         var cluster = Cluster()
             .Paged("GetApplicationTypeInfoListAsync", v1, v2)
             .Paged("GetApplicationTypeInfoListByNameAsync", v1, v2)
-            .On("GetApplicationInfoAsync", new ApplicationInfo("App", new ApplicationName("fabric:/App"), "AppType", "1.0.0", parameters: current));
+            .On("GetApplicationInfoAsync", new ApplicationInfo("App", new ApplicationName("fabric:/App"), "AppType", "1.0.0", parameters: current))
+            .Paged<ServiceInfo>("GetServiceInfoListAsync")
+            .On("GetApplicationManifestAsync", new ApplicationTypeManifest("<ApplicationManifest xmlns=\"http://schemas.microsoft.com/2011/01/fabric\" />"));
         using var tui = new TuiHarness(cluster);
 
         await Run(tui, v => v.ApplicationActions(), "application.upgrade", Application);

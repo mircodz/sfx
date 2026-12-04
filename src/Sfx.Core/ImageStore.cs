@@ -373,6 +373,20 @@ public sealed class ImageStore(IServiceFabricClient client)
     /// </summary>
     public async Task DeleteAsync(string path, CancellationToken cancellationToken)
     {
+        var target = await CheckDeleteAsync(path, cancellationToken);
+        try
+        {
+            await client.ImageStore.DeleteImageStoreContentAsync(target, cancellationToken: cancellationToken);
+        }
+        catch (ServiceFabricException ex) when (ClusterQueries.IsGone(ex))
+        {
+            throw SfxException.NotFound($"There's nothing at {target} in the image store.", ex);
+        }
+    }
+
+    /// <summary>Refuses what <see cref="DeleteAsync"/> would, changing nothing; returns the path to delete.</summary>
+    public async Task<string> CheckDeleteAsync(string path, CancellationToken cancellationToken)
+    {
         var target = Normalize(path);
         if (target.Length == 0)
         {
@@ -389,14 +403,7 @@ public sealed class ImageStore(IServiceFabricClient client)
         {
             throw SfxException.Conflict($"{provisioning.Name} {provisioning.Version} is still being provisioned from {TopOf(target)}; wait for it to finish.");
         }
-        try
-        {
-            await client.ImageStore.DeleteImageStoreContentAsync(target, cancellationToken: cancellationToken);
-        }
-        catch (ServiceFabricException ex) when (ClusterQueries.IsGone(ex))
-        {
-            throw SfxException.NotFound($"There's nothing at {target} in the image store.", ex);
-        }
+        return target;
     }
 
     /// <summary>

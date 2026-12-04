@@ -129,10 +129,27 @@ public sealed class ClusterUpgrades(IServiceFabricClient client)
     /// </param>
     public async Task StartAsync(string? codeVersion, string? configVersion, UpgradePlan plan, UpgradePolicy? policy, CancellationToken cancellationToken)
     {
+        // Checked again: whatever offered the upgrade may have been on screen for a while.
+        var (code, config) = await CheckAsync(codeVersion, configVersion, plan, policy, cancellationToken);
+
+        // Health policy fields left out keep the cluster's current values, which only its manifest has.
+        var manifest = policy is { HasClusterHealthPolicy: true } ? await _inspector.GetClusterManifestAsync(cancellationToken) : null;
+        await _operations.UpgradeClusterAsync(code, config, plan.Mode, plan.OnFailure, policy, manifest, cancellationToken);
+    }
+
+    /// <summary>
+    /// Refuses what <see cref="StartAsync"/> would, changing nothing: no version, a policy the plan can't take, a cluster
+    /// Azure manages, or a version that isn't provisioned. Returns the versions to upgrade to.
+    /// </summary>
+    public async Task<(string? Code, string? Config)> CheckAsync(
+        string? codeVersion,
+        string? configVersion,
+        UpgradePlan plan,
+        UpgradePolicy? policy,
+        CancellationToken cancellationToken)
+    {
         var (code, config) = Versions(codeVersion, configVersion);
         policy?.Require(plan.Monitored, cluster: true);
-
-        // Checked again: whatever offered the upgrade may have been on screen for a while.
         if (await IsAzureManagedAsync(cancellationToken))
         {
             throw SfxException.Conflict(AzureManagedNote);
@@ -145,10 +162,7 @@ public sealed class ClusterUpgrades(IServiceFabricClient client)
         {
             throw SfxException.Conflict($"Config version {config} isn't provisioned in this cluster.");
         }
-
-        // Health policy fields left out keep the cluster's current values, which only its manifest has.
-        var manifest = policy is { HasClusterHealthPolicy: true } ? await _inspector.GetClusterManifestAsync(cancellationToken) : null;
-        await _operations.UpgradeClusterAsync(code, config, plan.Mode, plan.OnFailure, policy, manifest, cancellationToken);
+        return (code, config);
     }
 
     /// <summary>Switches the running upgrade to another plan, e.g. from manual to automatic.</summary>
