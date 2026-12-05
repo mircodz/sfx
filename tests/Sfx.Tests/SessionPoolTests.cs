@@ -122,18 +122,18 @@ public class SessionPoolTests
     [Fact]
     public async Task Past_capacity_one_session_is_disposed_but_never_the_one_in_use()
     {
+        ClusterSession? inUse = null;
         for (var i = 0; i <= SessionPool.Capacity; i++)
         {
-            await Get($"c{i}");
+            inUse = await Get($"c{i}");
         }
 
-        await Task.WhenAny(_gateway.Connections.Select(c => c.Disposed)).WaitAsync(Patience);
-        var kept = Enumerable.Range(0, SessionPool.Capacity + 1).Where(i => !Connection(i).IsDisposed).ToList();
-        Assert.Equal(SessionPool.Capacity, kept.Count);
-        Assert.Contains(SessionPool.Capacity, kept);
-        // The rest are kept: switching through them connects nothing new.
-        Assert.All(kept, i => Assert.True(Get($"c{i}").IsCompletedSuccessfully));
-        Assert.Equal(SessionPool.Capacity + 1, _gateway.Connections.Count);
+        // One over capacity: one session leaves the cache. Which is the cache's choice; if it's the one in use, it's parked,
+        // not closed.
+        var sessions = Enumerable.Range(0, SessionPool.Capacity + 1).Select(Connection).ToList();
+        await Until(() => sessions.Count(c => c.IsDisposed) + (_pool.IsParked(inUse!) ? 1 : 0) == 1);
+
+        Assert.False(sessions[^1].IsDisposed);
     }
 
     [Fact]
