@@ -4,7 +4,9 @@ using Microsoft.ServiceFabric.Client.Exceptions;
 using Microsoft.ServiceFabric.Common;
 using Microsoft.ServiceFabric.Common.Exceptions;
 using Sfx.Core;
+using Sfx.Core.Actions;
 using Sfx.Core.Auth;
+using static Sfx.Tests.Eventually;
 
 namespace Sfx.Tests;
 
@@ -35,6 +37,42 @@ public class SessionPoolTests
     private Task<ClusterSession> Get(string name) => Get(Context(name));
 
     private StubGateway.Connection Connection(int index) => _gateway.Connections[index];
+
+    /// <summary>One operation on <paramref name="session"/>, followed until <paramref name="done"/> is set.</summary>
+    private static (ActionSession Actions, Operation Operation) Follow(ClusterSession session, TaskCompletionSource done)
+    {
+        var actions = new ActionSession(session, new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-pool-{Guid.NewGuid():N}.log")))
+        {
+            FirstPoll = TimeSpan.Zero,
+        };
+        var operation = actions.Track("test", "node/n", "Test", async _ =>
+        {
+            await done.Task;
+            return (OperationPhase.Done, "Done.");
+        });
+        return (actions, operation);
+    }
+
+    private static async Task FinishAsync(TaskCompletionSource done, (ActionSession Actions, Operation Operation) work)
+    {
+        done.SetResult();
+        Assert.Equal(OperationPhase.Done, (await work.Actions.WhenFinishedAsync(work.Operation, Patience, CancellationToken.None)).Phase);
+    }
+
+    /// <summary>A pool keeping one session, so each new one pushes one out.</summary>
+    private SessionPool Small() => new(new ClusterConnector([.. BuiltInAuth.Providers, _gateway]), _clock, capacity: 1);
+
+    /// <summary>Opens other contexts until the cache pushes <paramref name="session"/> out: which one goes is its choice.</summary>
+    private static async Task PushOutAsync(SessionPool pool, ClusterSession session)
+    {
+        for (var i = 0; !pool.IsParked(session); i++)
+        {
+            Assert.True(i < 100, $"{session.Context.Name} is still kept.");
+            var other = await pool.GetAsync(Context($"other{i}"), _ => Task.CompletedTask, CancellationToken.None);
+            // Kept besides it, so one of the two goes.
+            await Until(() => pool.IsParked(session) || pool.IsParked(other));
+        }
+    }
 
     [Fact]
     public async Task Switching_back_reuses_the_session_without_signing_in_again()
@@ -249,6 +287,71 @@ public class SessionPoolTests
         await Get("prod");
 
         await Connection(0).Disposed.WaitAsync(Patience);
+    }
+
+    [Fact]
+    public async Task An_operation_keeps_its_session_open_past_the_idle_time_and_it_idles_once_the_operation_ends()
+    {
+        var dev = await Get("dev");
+        var done = new TaskCompletionSource();
+        var work = Follow(dev, done);
+        await Get("prod");
+        _clock.Now += 2 * SessionPool.IdleTime;
+
+        Assert.Same(dev, await Get("dev"));
+        await Get("prod");
+        await FinishAsync(done, work);
+        Assert.False(Connection(0).IsDisposed);
+        _clock.Now += SessionPool.IdleTime;
+        await Get("other");
+
+        await Connection(0).Disposed.WaitAsync(Patience);
+    }
+
+    [Fact]
+    public async Task An_operation_keeps_its_session_open_once_pushed_out_and_it_closes_once_the_operation_ends()
+    {
+        using var pool = Small();
+        var dev = await pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None);
+        var done = new TaskCompletionSource();
+        var work = Follow(dev, done);
+
+        await PushOutAsync(pool, dev);
+        Assert.False(Connection(0).IsDisposed);
+        await FinishAsync(done, work);
+
+        await Connection(0).Disposed.WaitAsync(Patience);
+    }
+
+    [Fact]
+    public async Task Switching_back_to_a_busy_session_pushed_out_gives_it_back()
+    {
+        using var pool = Small();
+        var dev = await pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None);
+        var work = Follow(dev, new TaskCompletionSource());
+        await PushOutAsync(pool, dev);
+
+        var connections = _gateway.Connections.Count;
+
+        var again = pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None);
+
+        Assert.True(again.IsCompletedSuccessfully);
+        Assert.Same(dev, await again);
+        Assert.Equal(connections, _gateway.Connections.Count);
+        Assert.Equal(OperationPhase.Running, Assert.Single(work.Actions.GetOperations()).Phase);
+    }
+
+    [Fact]
+    public async Task A_busy_session_evicted_is_not_given_back()
+    {
+        using var pool = Small();
+        var dev = await pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None);
+        Follow(dev, new TaskCompletionSource());
+        await PushOutAsync(pool, dev);
+
+        pool.Evict(dev);
+
+        Assert.NotSame(dev, await pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None));
     }
 
     [Fact]

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Sfx.Core;
 using Sfx.Core.Auth;
 using Sfx.Web;
+using static Sfx.Tests.Eventually;
 
 namespace Sfx.Tests;
 
@@ -152,11 +153,11 @@ public class UiHostTests
         Assert.Null(host.Contexts().Connecting);
     }
 
-    /// <summary>A host on dev whose pool keeps a connection to dev and to prod-weu, both through <paramref name="gateway"/>.</summary>
-    private static async Task<(UiHost Host, SessionPool Pool)> Pooled(StubGateway gateway, string toml = Config)
+    /// <summary>A host on dev whose pool keeps up to <paramref name="capacity"/> connections, all through <paramref name="gateway"/>.</summary>
+    private static async Task<(UiHost Host, SessionPool Pool)> Pooled(StubGateway gateway, string toml = Config, int capacity = SessionPool.Capacity)
     {
         var (_, store) = Host(toml);
-        var pool = new SessionPool(new ClusterConnector([.. BuiltInAuth.Providers, gateway]));
+        var pool = new SessionPool(new ClusterConnector([.. BuiltInAuth.Providers, gateway]), capacity: capacity);
         Task<ClusterSession> Connect(string name) => pool.GetAsync(store.Resolve(store.Find(name)!).Context, _ => Task.CompletedTask, CancellationToken.None);
         await Connect("prod-weu");
         var dev = await Connect("dev");
@@ -184,6 +185,32 @@ public class UiHostTests
         var ex = Assert.Throws<SfxException>(() => host.Expect(dev, From(prod.Id)));
         Assert.Equal("This tab is on prod-weu but sfx ui switched to dev. Reload to continue.", ex.Message);
         Assert.Equal(2, gateway.Connections.Count);
+    }
+
+    [Fact]
+    public async Task Switching_back_to_a_connection_pushed_out_while_busy_brings_back_its_session_and_operations()
+    {
+        var gateway = new StubGateway();
+        var others = string.Concat(Enumerable.Range(0, 20).Select(i => $"\n[contexts.other{i}]\nendpoint = \"other{i}:19080\"\n"));
+        var (host, pool) = await Pooled(gateway, Config + others, capacity: 1);
+        var dev = host.Current;
+        var upload = dev.Begin("store.upload", "store:/Pkg", "Upload Pkg");
+        // Which session the cache pushes out is its choice: other contexts are opened until dev has gone.
+        for (var i = 0; !pool.IsParked(dev.Cluster); i++)
+        {
+            host.Switch($"other{i}");
+            await Until(() => host.Current.Context.Name == $"other{i}");
+            await Until(() => pool.IsParked(dev.Cluster) || pool.IsParked(host.Current.Cluster));
+        }
+        var connections = gateway.Connections.Count;
+
+        host.Switch("dev");
+
+        Assert.Same(dev, host.Current);
+        Assert.Equal(dev.Id, host.Contexts().Session);
+        Assert.Equal(upload.Id, Assert.Single(dev.GetOperations()).Id);
+        Assert.False(gateway.Connections[1].IsDisposed);
+        Assert.Equal(connections, gateway.Connections.Count);
     }
 
     [Fact]
@@ -220,14 +247,5 @@ public class UiHostTests
         Assert.Equal("prod-weu", connecting?.Context);
         Assert.StartsWith("Lost prod-weu: ", connecting?.Error);
         Assert.EndsWith("Switch to it again to reconnect.", connecting?.Error);
-    }
-
-    private static async Task Until(Func<bool> condition)
-    {
-        for (var i = 0; i < 100 && !condition(); i++)
-        {
-            await Task.Delay(100);
-        }
-        Assert.True(condition());
     }
 }

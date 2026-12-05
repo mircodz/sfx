@@ -341,6 +341,8 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
         var runner = Runner();
         _ = Task.Run(async () =>
         {
+            // Between steps no operation holds the session.
+            using var lease = session.Cluster.Lease();
             for (var i = 0; i < targets.Count; i++)
             {
                 var target = targets[i];
@@ -503,6 +505,8 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
         var task = shell.Activity.Start(Context, title);
         _ = Task.Run(async () =>
         {
+            // Until the upload's operation holds the session.
+            using var lease = session.Cluster.Lease();
             try
             {
                 if (provision is var (name, version))

@@ -46,6 +46,8 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
     private readonly Lock _operationsLock = new();
     private readonly List<Operation> _operations = [];
     private readonly ConcurrentDictionary<string, Task<Operation>> _following = new();
+    // Each running operation's lease on the cluster, so its session stays open until it ends.
+    private readonly ConcurrentDictionary<string, IDisposable> _leases = new();
     private Task<SystemServices>? _systemServices;
     private (DateTime At, bool Enabled)? _defaultServicesUpgrade;
     private ApplicationLifecycle? _lifecycle;
@@ -192,10 +194,15 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
 
     /// <summary>
     /// Logs a change as requested and lists it as running, for one the caller drives itself (an upload) with
-    /// <see cref="Progress"/> and then <see cref="FollowAsync"/> or <see cref="Finish"/>.
+    /// <see cref="Progress"/> and then <see cref="FollowAsync"/> or <see cref="Finish"/>. It holds a lease on the cluster
+    /// session till then.
     /// </summary>
-    public Operation Begin(string action, string entity, string description, string? detail = null) =>
-        Open(action, entity, description, OperationPhase.Running, detail);
+    public Operation Begin(string action, string entity, string description, string? detail = null)
+    {
+        var operation = Open(action, entity, description, OperationPhase.Running, detail);
+        _leases[operation.Id] = cluster.Lease();
+        return operation;
+    }
 
     /// <summary>How far a running operation is; <paramref name="progress"/> null once it can't be counted.</summary>
     public void Progress(Operation operation, string detail, double? progress) => Update(operation.Id, OperationPhase.Running, detail, null, progress);
@@ -213,6 +220,10 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
             _ => $"failed: {detail}",
         });
         Update(finished.Id, phase, detail, finished.Finished);
+        if (_leases.TryRemove(operation.Id, out var lease))
+        {
+            lease.Dispose();
+        }
         return finished;
     }
 

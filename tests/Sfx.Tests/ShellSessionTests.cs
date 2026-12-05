@@ -4,6 +4,7 @@ using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
 using Sfx.Core.Auth;
 using Sfx.Tui;
+using static Sfx.Tests.Eventually;
 
 namespace Sfx.Tests;
 
@@ -56,15 +57,6 @@ public sealed class ShellSessionTests : IDisposable
     {
         shell.Views.PartitionActions(Service).Single(a => a.Id == "partition.reset-load").Run(Partition);
         return Assert.IsType<ConfirmDialog>(_app.TopOverlay?.Content);
-    }
-
-    private static async Task Until(Func<bool> done)
-    {
-        for (var i = 0; i < 200 && !done(); i++)
-        {
-            await Task.Delay(25);
-        }
-        Assert.True(done());
     }
 
     [Fact]
@@ -138,20 +130,21 @@ public sealed class ShellSessionTests : IDisposable
     }
 
     /// <summary>A shell on dev whose pool keeps a connection to dev and to prod, both through <paramref name="gateway"/>.</summary>
-    private async Task<Shell> Pooled(StubGateway gateway, bool readOnly = false)
+    private async Task<(Shell Shell, SessionPool Pool, ClusterSession Dev)> Pooled(StubGateway gateway, bool readOnly = false)
     {
         var pool = new SessionPool(new ClusterConnector([.. BuiltInAuth.Providers, gateway]));
         Task<ClusterSession> Connect(string name) =>
             pool.GetAsync(_store.Find(name)! with { ReadOnly = readOnly }, _ => Task.CompletedTask, CancellationToken.None);
         await Connect("prod");
-        return new Shell(_app, await Connect("dev"), pool, _store, TimeSpan.Zero, readOnly);
+        var dev = await Connect("dev");
+        return (new Shell(_app, dev, pool, _store, TimeSpan.Zero, readOnly), pool, dev);
     }
 
     [Fact]
     public async Task Switching_to_a_kept_connection_is_immediate()
     {
         var gateway = new StubGateway();
-        var shell = await Pooled(gateway);
+        var (shell, _, _) = await Pooled(gateway);
 
         Assert.True(shell.Keymap.RunCommand("ctx prod"));
         Assert.Equal("prod", _store.Active);
@@ -166,7 +159,7 @@ public sealed class ShellSessionTests : IDisposable
     public async Task Confirming_after_switching_away_does_nothing_even_on_a_kept_connection()
     {
         var gateway = new StubGateway();
-        var shell = await Pooled(gateway);
+        var (shell, _, _) = await Pooled(gateway);
         var dialog = ResetLoad(shell);
 
         shell.Keymap.RunCommand("ctx prod");
@@ -180,7 +173,7 @@ public sealed class ShellSessionTests : IDisposable
     public async Task Confirming_after_switching_away_and_back_runs_on_the_same_connection()
     {
         var gateway = new StubGateway();
-        var shell = await Pooled(gateway);
+        var (shell, _, _) = await Pooled(gateway);
         var dialog = ResetLoad(shell);
 
         shell.Keymap.RunCommand("ctx prod");
@@ -195,7 +188,7 @@ public sealed class ShellSessionTests : IDisposable
     [Fact]
     public async Task Power_goes_back_to_the_saved_setting_on_every_switch()
     {
-        var shell = await Pooled(new StubGateway());
+        var (shell, _, _) = await Pooled(new StubGateway());
         shell.Keymap.RunCommand("ctx prod");
         Assert.True(shell.Power);
         shell.Keymap.RunCommand("power");
@@ -211,7 +204,7 @@ public sealed class ShellSessionTests : IDisposable
     public async Task Readonly_on_the_command_line_holds_for_a_kept_connection()
     {
         var gateway = new StubGateway();
-        var shell = await Pooled(gateway, readOnly: true);
+        var (shell, _, _) = await Pooled(gateway, readOnly: true);
 
         shell.Keymap.RunCommand("ctx prod");
 
@@ -220,6 +213,55 @@ public sealed class ShellSessionTests : IDisposable
         Assert.Equal(2, gateway.Connections.Count);
         shell.Views.PartitionActions(Service).Single(a => a.Id == "partition.reset-load").Run(Partition);
         Assert.Equal("prod is read-only", shell.Message);
+    }
+
+    private static bool IsResetLoad(string request) => request.EndsWith("/$/ResetLoad", StringComparison.Ordinal);
+
+    /// <summary>A gateway that holds each reset-load request until <paramref name="gate"/> is set.</summary>
+    private static StubGateway Holding(ManualResetEventSlim gate)
+    {
+        var gateway = new StubGateway();
+        gateway.Status = path =>
+        {
+            if (IsResetLoad(path))
+            {
+                gate.Wait(TimeSpan.FromSeconds(10));
+            }
+            return HttpStatusCode.OK;
+        };
+        return gateway;
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Changes_on_a_connection_the_pool_lets_go_of_run_to_the_end_and_then_it_closes(int count)
+    {
+        using var gate = new ManualResetEventSlim();
+        var gateway = Holding(gate);
+        var (shell, pool, dev) = await Pooled(gateway);
+        var resetLoad = shell.Views.PartitionActions(Service).Single(a => a.Id == "partition.reset-load");
+        if (count == 1)
+        {
+            resetLoad.Run(Partition);
+        }
+        else
+        {
+            resetLoad.RunAll!([Partition, Partition with { Id = PartitionId.Parse(Guid.NewGuid().ToString()) }], null, () => { });
+        }
+        Assert.True(Assert.IsType<ConfirmDialog>(_app.TopOverlay?.Content).Confirm());
+        var connection = gateway.Connections[1];
+        await Until(() => connection.Requests.Any(IsResetLoad));
+
+        shell.Keymap.RunCommand("ctx prod");
+        pool.Evict(dev);
+        await Until(() => pool.IsParked(dev));
+        gate.Set();
+
+        await connection.Disposed.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(count, connection.Requests.Count(IsResetLoad));
+        await Until(() => shell.Activity.Tasks.Snapshot().Single().State != ActivityState.Running);
+        Assert.Equal(ActivityState.Succeeded, shell.Activity.Tasks.Snapshot().Single().State);
     }
 
     /// <summary>The terminal UI with its loop running, on dev through a pool whose connections go through <paramref name="gateway"/>.</summary>

@@ -22,12 +22,27 @@ public sealed record ClusterContext(
 public sealed class ClusterSession(ClusterContext context, Uri endpoint, ClusterQueries queries, IReadOnlyList<IClusterAuth>? auth = null) : IAsyncDisposable
 {
     private int _disposed;
+    private int _leases;
 
     public ClusterContext Context => context;
 
     public Uri Endpoint => endpoint;
 
     public ClusterQueries Queries => queries;
+
+    /// <summary>Whether anything holds a <see cref="Lease"/>.</summary>
+    public bool Leased => Volatile.Read(ref _leases) > 0;
+
+    /// <summary>The last lease was released.</summary>
+    internal event Action<ClusterSession>? Released;
+
+    /// <summary>Keeps the session open while work on it runs, whichever context is shown: a pool closes no leased session.</summary>
+    /// <returns>Releases the lease when disposed.</returns>
+    public IDisposable Lease()
+    {
+        Interlocked.Increment(ref _leases);
+        return new Holder(this);
+    }
 
     public ValueTask DisposeAsync() =>
         Interlocked.Exchange(ref _disposed, 1) == 0 ? CloseAsync(queries.Client, auth ?? []) : ValueTask.CompletedTask;
@@ -44,6 +59,19 @@ public sealed class ClusterSession(ClusterContext context, Uri endpoint, Cluster
             else
             {
                 (method as IDisposable)?.Dispose();
+            }
+        }
+    }
+
+    private sealed class Holder(ClusterSession session) : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0 && Interlocked.Decrement(ref session._leases) == 0)
+            {
+                session.Released?.Invoke(session);
             }
         }
     }
