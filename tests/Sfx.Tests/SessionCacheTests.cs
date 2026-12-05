@@ -178,4 +178,44 @@ public class SessionCacheTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => impatient);
         Assert.Equal("loaded", await patient);
     }
+
+    [Fact]
+    public async Task A_flow_learns_the_oldest_value_it_read_and_whether_any_is_being_read_again()
+    {
+        var release = new TaskCompletionSource();
+        Func<CancellationToken, Task<string>> old = async _ =>
+        {
+            if (Interlocked.Increment(ref _loads) > 1)
+            {
+                await release.Task;
+            }
+            return "old";
+        };
+        await _cache.GetAsync(Short, "old", old, default);
+        _clock.Elapsed += TimeSpan.FromMinutes(2);
+        await _cache.GetAsync(Short, "old", old, default);
+        await Until(() => Volatile.Read(ref _loads) == 2);
+        var reads = CachedReads.Begin();
+        Assert.Null(reads.Age);
+
+        await _cache.GetAsync(Short, "new", _ => Task.FromResult("new"), default);
+        await _cache.GetAsync(Short, "old", old, default);
+
+        Assert.Equal(new CacheAge(_clock.Start, Refreshing: true), reads.Age);
+        release.SetResult();
+    }
+
+    [Fact]
+    public async Task Settings_and_what_a_load_reads_do_not_date_the_flow()
+    {
+        await _cache.GetAsync(Short, "inner", _ => Task.FromResult("inner"), default);
+        await _cache.GetAsync(Freshness.Settings, "settings", _ => Task.FromResult("settings"), default);
+        _clock.Elapsed += TimeSpan.FromSeconds(30);
+        var reads = CachedReads.Begin();
+
+        await _cache.GetAsync(Short, "outer", async ct => await _cache.GetAsync(Short, "inner", _ => Task.FromResult("unused"), ct), default);
+        await _cache.GetAsync(Freshness.Settings, "settings", _ => Task.FromResult("unused"), default);
+
+        Assert.Equal(new CacheAge(_clock.Start + TimeSpan.FromSeconds(30), Refreshing: false), reads.Age);
+    }
 }

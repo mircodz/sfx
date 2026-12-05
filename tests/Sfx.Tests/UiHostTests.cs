@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Net;
 using Microsoft.AspNetCore.Http;
+using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
 using Sfx.Core.Auth;
 using Sfx.Web;
@@ -243,5 +245,45 @@ public class UiHostTests
         Assert.Equal("prod-weu", connecting?.Context);
         Assert.StartsWith("Lost prod-weu: ", connecting?.Error);
         Assert.EndsWith("Switch to it again to reconnect.", connecting?.Error);
+    }
+
+    [Fact]
+    public async Task An_answer_with_cached_data_says_when_it_was_read_and_others_do_not()
+    {
+        var (_, store) = Host(Config);
+        var cluster = new FakeCluster().On("GetClusterLoadAsync", new ClusterLoadInfo());
+        var log = new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-host-{Guid.NewGuid():N}.log"));
+        await using var server = new UiServer(new UiHost(
+            cluster.Connection(),
+            store,
+            new SessionPool(new ClusterConnector(BuiltInAuth.Providers)),
+            log,
+            "0.0.0"));
+        var before = DateTimeOffset.UtcNow.AddMilliseconds(-1);
+
+        var load = await server.GetAsync("/api/load");
+        var activity = await server.GetAsync("/api/activity");
+
+        Assert.Equal(HttpStatusCode.OK, load.StatusCode);
+        var loadedAt = Assert.Single(load.Headers.GetValues(WebServer.LoadedAtHeader));
+        Assert.Matches(@"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$", loadedAt);
+        Assert.InRange(DateTimeOffset.Parse(loadedAt, CultureInfo.InvariantCulture), before, DateTimeOffset.UtcNow);
+        Assert.False(load.Headers.Contains(WebServer.RefreshingHeader));
+        Assert.Equal(HttpStatusCode.OK, activity.StatusCode);
+        Assert.False(activity.Headers.Contains(WebServer.LoadedAtHeader));
+    }
+
+    [Fact]
+    public void The_age_of_an_answer_is_its_oldest_read_and_whether_any_is_read_again()
+    {
+        var reads = new CachedReads();
+        reads.Add(new DateTimeOffset(2026, 1, 1, 1, 0, 0, TimeSpan.FromHours(1)), refreshing: false);
+        reads.Add(new DateTimeOffset(2026, 1, 1, 0, 5, 0, TimeSpan.Zero), refreshing: true);
+        var headers = new HeaderDictionary();
+
+        WebServer.AddAge(headers, reads);
+
+        Assert.Equal("2026-01-01T00:00:00.000Z", headers[WebServer.LoadedAtHeader]);
+        Assert.Equal("1", headers[WebServer.RefreshingHeader]);
     }
 }

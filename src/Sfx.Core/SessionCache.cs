@@ -6,7 +6,8 @@ namespace Sfx.Core;
 
 /// <summary>How long what's read stays good: served as is while fresh, then served while one reload runs until it's kept no longer.</summary>
 /// <param name="ClearOnChange">Whether a change made through sfx drops it, rather than letting it reload in its own time.</param>
-public sealed record Freshness(TimeSpan Fresh, TimeSpan Keep, bool ClearOnChange = true)
+/// <param name="Ages">Whether how old it is counts in how old an answer is (see <see cref="CachedReads"/>).</param>
+public sealed record Freshness(TimeSpan Fresh, TimeSpan Keep, bool ClearOnChange = true, bool Ages = true)
 {
     /// <summary>Overview, health, load: what pages poll.</summary>
     public static readonly Freshness Live = new(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(10));
@@ -27,8 +28,8 @@ public sealed record Freshness(TimeSpan Fresh, TimeSpan Keep, bool ClearOnChange
     /// <summary>Costly to build, and a slightly old one beats waiting: a change doesn't drop it.</summary>
     public static readonly Freshness Search = new(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(30), ClearOnChange: false);
 
-    /// <summary>What only a cluster upgrade changes, such as declared capacities.</summary>
-    public static readonly Freshness Settings = new(TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan, ClearOnChange: false);
+    /// <summary>What only a cluster upgrade changes, such as declared capacities: however old, it doesn't date what's shown with it.</summary>
+    public static readonly Freshness Settings = new(TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan, ClearOnChange: false, Ages: false);
 }
 
 /// <param name="LoadedAt">When it was read from the cluster.</param>
@@ -58,7 +59,12 @@ public sealed class SessionCache(TimeProvider? time = null)
     public async Task<Cached<T>> ReadAsync<T>(Freshness freshness, object key, Func<CancellationToken, Task<T>> load, CancellationToken cancellationToken)
     {
         var entry = await Cache(freshness).Get(new Key(key, async ct => await load(ct))).WaitAsync(cancellationToken);
-        return new((T)entry!.Value!, entry.LoadedAt, _loading.ContainsKey((freshness, key)));
+        var read = new Cached<T>((T)entry!.Value!, entry.LoadedAt, _loading.ContainsKey((freshness, key)));
+        if (freshness.Ages)
+        {
+            CachedReads.Report(read.LoadedAt, read.Refreshing);
+        }
+        return read;
     }
 
     /// <summary>The value if one has been read, without reading.</summary>
@@ -118,6 +124,8 @@ public sealed class SessionCache(TimeProvider? time = null)
 
     private async Task<Entry?> LoadAsync(Freshness freshness, Key key)
     {
+        // What a load reads is part of what it loads, and a reload outlives the request that started it.
+        CachedReads.Stop();
         var id = (freshness, key.Id);
         _loading.AddOrUpdate(id, 1, (_, n) => n + 1);
         try

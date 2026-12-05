@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -26,6 +27,12 @@ public static class WebServer
 
     /// <summary>The connection (<see cref="UiSession.Id"/>): the tab sends the one it shows, every answer carries the current one.</summary>
     public const string SessionHeader = "X-Sfx-Session";
+
+    /// <summary>On an answer with cached data: when its oldest was read from the cluster, in ISO 8601 UTC.</summary>
+    public const string LoadedAtHeader = "X-Sfx-Loaded-At";
+
+    /// <summary>"1" on an answer with cached data that's being read again.</summary>
+    public const string RefreshingHeader = "X-Sfx-Refreshing";
 
     /// <summary>How long the page the browser is opened on stays; the browser reads it at once.</summary>
     private static readonly TimeSpan LaunchPageLifetime = TimeSpan.FromSeconds(60);
@@ -67,6 +74,8 @@ public static class WebServer
 
             // So a tab notices a switch made elsewhere (another tab) on its next poll.
             context.Response.Headers[SessionHeader] = host.Current.Id;
+            var reads = CachedReads.Begin();
+            context.Response.OnStarting(() => AddAge(context.Response.Headers, reads));
             try
             {
                 await next(context);
@@ -127,6 +136,20 @@ public static class WebServer
 
         await app.WaitForShutdownAsync(cancellationToken);
         return 0;
+    }
+
+    /// <summary>Says how old the cached data in an answer is, if it has any.</summary>
+    internal static Task AddAge(IHeaderDictionary headers, CachedReads reads)
+    {
+        if (reads.Age is { } age)
+        {
+            headers[LoadedAtHeader] = age.LoadedAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+            if (age.Refreshing)
+            {
+                headers[RefreshingHeader] = "1";
+            }
+        }
+        return Task.CompletedTask;
     }
 
     private static bool IsLocalHost(string host) =>
