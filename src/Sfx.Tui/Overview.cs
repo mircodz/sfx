@@ -18,6 +18,8 @@ public sealed partial class Views
 
     public ClusterOverview Overview => _overview ??= new ClusterOverview(session.Queries);
 
+    public Task<IReadOnlyList<SearchHit>> SearchIndexAsync(CancellationToken cancellationToken) => session.GetSearchIndexAsync(cancellationToken);
+
     private static readonly Dictionary<string, string> Plurals = new()
     {
         ["Node"] = "nodes",

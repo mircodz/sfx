@@ -9,10 +9,6 @@ namespace Sfx.Tui;
 /// </summary>
 internal sealed class Finder(App app, Dialogs dialogs)
 {
-    private static readonly TimeSpan KeepFor = TimeSpan.FromSeconds(30);
-
-    private (Views Views, DateTime At, Task<IReadOnlyList<SearchHit>> Index)? _index;
-
     public void Open(Views views, string? text)
     {
         var index = Index(views);
@@ -39,16 +35,10 @@ internal sealed class Finder(App app, Dialogs dialogs)
         app.PushOverlay(overlay);
     }
 
-    /// <summary>Every node, application and service, kept for a little while so searching again is instant.</summary>
+    /// <summary>Every node, application and service; the session keeps it, so searching again is instant.</summary>
     private Task<IReadOnlyList<SearchHit>> Index(Views views)
     {
-        if (_index is { } cached && cached.Views == views && DateTime.UtcNow - cached.At < KeepFor && !cached.Index.IsFaulted)
-        {
-            return cached.Index;
-        }
-
-        var index = views.Overview.GetSearchIndexAsync(CancellationToken.None);
-        _index = (views, DateTime.UtcNow, index);
+        var index = views.SearchIndexAsync(CancellationToken.None);
         _ = index.ContinueWith(
             t => dialogs.Post(() => dialogs.Error($"find: {t.Exception!.GetBaseException().Message}")),
             CancellationToken.None,

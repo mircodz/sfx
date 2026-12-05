@@ -53,56 +53,19 @@ public sealed partial class UiSession(ClusterSession session, ActionLog log, str
         }
     }
 
-    private static readonly TimeSpan ServiceReplicasLifetime = TimeSpan.FromSeconds(15);
-
-    private readonly StaleCache<IReadOnlyList<ClusterReplicaDto>> _replicas =
-        new(TimeSpan.FromMinutes(2), ct => ClusterReplicas.LoadAsync(session.Queries, ct));
-
-    /// <summary>
-    /// One walk serves every tab; once stale, the last walk is still served while a new one runs in the background, so
-    /// a slow walk never holds up a poll.
-    /// </summary>
+    /// <summary>One walk serves every tab; while a newer one runs, the last is served, so a slow walk never holds up a poll.</summary>
     public Task<IReadOnlyList<ClusterReplicaDto>> GetClusterReplicasAsync(CancellationToken cancellationToken) =>
-        _replicas.GetAsync(cancellationToken);
-
-    private readonly Lock _serviceReplicasLock = new();
-    private readonly Dictionary<string, (DateTime At, Task<IReadOnlyList<ClusterReplicaDto>> Load)> _serviceReplicas = [];
+        Cache.GetAsync(Freshness.Walk, nameof(GetClusterReplicasAsync), ct => ClusterReplicas.LoadAsync(Queries, ct), cancellationToken);
 
     /// <summary>Shared by every tab.</summary>
-    public Task<IReadOnlyList<ClusterReplicaDto>> GetServiceReplicasAsync(string applicationId, string serviceId, CancellationToken cancellationToken)
-    {
-        var now = DateTime.UtcNow;
-        Task<IReadOnlyList<ClusterReplicaDto>> load;
-        lock (_serviceReplicasLock)
-        {
-            foreach (var stale in _serviceReplicas.Where(kv => kv.Value.Load.IsCompleted && now - kv.Value.At >= ServiceReplicasLifetime).Select(kv => kv.Key).ToList())
-            {
-                _serviceReplicas.Remove(stale);
-            }
-
-            var key = $"{applicationId}\n{serviceId}";
-            // A failed load isn't kept, so the next poll asks again.
-            if (!_serviceReplicas.TryGetValue(key, out var entry) || entry.Load.IsFaulted || entry.Load.IsCanceled)
-            {
-                entry = (now, Task.Run(async () =>
-                {
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-                    return await ClusterReplicas.LoadServiceAsync(Queries, applicationId, serviceId, timeout.Token);
-                }));
-                _serviceReplicas[key] = entry;
-            }
-            load = entry.Load;
-        }
-        return load.WaitAsync(cancellationToken);
-    }
+    public Task<IReadOnlyList<ClusterReplicaDto>> GetServiceReplicasAsync(string applicationId, string serviceId, CancellationToken cancellationToken) =>
+        Cache.GetAsync(
+            Freshness.Replicas,
+            (nameof(GetServiceReplicasAsync), applicationId, serviceId),
+            ct => ClusterReplicas.LoadServiceAsync(Queries, applicationId, serviceId, ct),
+            cancellationToken);
 
     private readonly byte[] _signingKey = RandomNumberGenerator.GetBytes(32);
-
-    protected override void Changed()
-    {
-        ForgetUpgrades();
-        ForgetStore();
-    }
 
     /// <summary>A MAC over an action and its target, keyed per run, so the browser can hand both back but not change them.</summary>
     public string Sign(string actionId, IReadOnlyDictionary<string, string> target)
