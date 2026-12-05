@@ -453,6 +453,37 @@ public sealed class CliRunTests : IDisposable
     }
 
     [Fact]
+    public async Task Wait_timeout_counts_the_time_spent_finding_the_entity()
+    {
+        var cluster = Cluster().On("GetApplicationInfoAsync", _ =>
+        {
+            Thread.Sleep(TimeSpan.FromSeconds(1.5));
+            return Orders;
+        });
+
+        var result = await Run(Session(cluster), "wait", "fabric:/orders", "--healthy", "--timeout", "1s");
+
+        Assert.Equal(4, result.Code);
+        Assert.StartsWith("sfx: fabric:/orders: not healthy after 1s", result.Error);
+    }
+
+    [Fact]
+    public async Task Wait_gone_for_a_code_package_asks_its_node_and_waits_out_one_that_is_down()
+    {
+        var asked = 0;
+        var node = new NodeInfo(name: new NodeName("_Node_0"), nodeStatus: NodeStatus.Down);
+        var cluster = Cluster()
+            .On("GetNodeInfoAsync", _ => ++asked == 1 ? node : new NodeInfo(name: new NodeName("_Node_0"), nodeStatus: NodeStatus.Up))
+            .On("GetDeployedCodePackageInfoListAsync", _ => asked < 3 ? new[] { new DeployedCodePackageInfo(name: "Code") } : []);
+
+        var result = await Run(Session(cluster), "wait", "codepackage/_Node_0/orders/CounterPkg/Code", "--gone");
+
+        Assert.Equal((0, "codepackage/_Node_0/orders/CounterPkg/Code: Gone.\n"), (result.Code, result.Out));
+        Assert.Equal(3, asked);
+        Assert.Equal(2, cluster.CallsTo("GetDeployedCodePackageInfoListAsync").Count);
+    }
+
+    [Fact]
     public async Task Wait_gone_returns_once_the_cluster_no_longer_has_it()
     {
         var asked = 0;

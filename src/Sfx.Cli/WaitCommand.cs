@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Globalization;
 using HealthState = Microsoft.ServiceFabric.Common.HealthState;
+using NodeStatus = Microsoft.ServiceFabric.Common.NodeStatus;
 using Microsoft.ServiceFabric.Common.Exceptions;
 using Sfx.Core;
 using Sfx.Core.Actions;
@@ -46,9 +48,28 @@ internal static class WaitCommand
         var timeout = options.Timeout ?? CliOptions.DefaultWait;
         return async (s, ct) =>
         {
-            var probe = until == "gone" ? Gone(s, reference) : Condition(s, until, await new Resolver(s).ResolveAsync(reference, ct));
+            var clock = Stopwatch.StartNew();
+            Probe probe;
+            using (var resolving = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                // The timeout covers finding the entity too, which may mean searching the cluster.
+                resolving.CancelAfter(timeout);
+                try
+                {
+                    probe = until == "gone"
+                        ? Gone(s, reference)
+                        : Condition(s, until, await new Resolver(s).ResolveAsync(reference, resolving.Token).WaitAsync(resolving.Token));
+                }
+                catch (OperationCanceledException) when (resolving.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    throw new CliFailure($"{name}: not {until} after {Output.Duration(timeout)} (still looking it up).", ExitCode.Timeout);
+                }
+            }
             var now = "";
-            var (phase, detail) = await Output.ShowingAsync(console, s.PollAsync(probe, TimeSpan.Zero, timeout, d => now = d, ct), () => $"{name}: {now}");
+            var left = timeout - clock.Elapsed;
+            var (phase, detail) = left > TimeSpan.Zero
+                ? await Output.ShowingAsync(console, s.PollAsync(probe, TimeSpan.Zero, left, d => now = d, ct), () => $"{name}: {now}")
+                : (TimedOut, "");
             switch (phase)
             {
                 case Done:
@@ -114,24 +135,36 @@ internal static class WaitCommand
     /// <summary>Looks it up again each time: done once the cluster says there's no such thing.</summary>
     private static Probe Gone(UiSession s, EntityRef reference) => reference is EntityRef.Cluster or EntityRef.Upgrade
         ? throw CliFailure.Usage("Only what can be removed can be gone: a node, application, service, partition, replica, type, code package or store path.")
-        : async ct => await ExistsAsync(s, reference, ct) ? (Running, "Still there.") : (Done, "Gone.");
+        : async ct => await StillThereAsync(s, reference, ct) is { } why ? (Running, why) : (Done, "Gone.");
 
-    private static async Task<bool> ExistsAsync(UiSession s, EntityRef reference, CancellationToken ct)
+    /// <summary>Why it isn't gone yet, or null when the cluster says there's no such thing.</summary>
+    private static async Task<string?> StillThereAsync(UiSession s, EntityRef reference, CancellationToken ct)
     {
         try
         {
             var entity = await new Resolver(s).ResolveAsync(reference, ct);
+            if (entity is Entity.CodePackage c)
+            {
+                // Only a node that's up can say what it runs; one that isn't answers with nothing, which proves nothing.
+                var status = (await s.Inspector.GetNodeAsync(c.NodeName, ct)).NodeStatus ?? NodeStatus.Unknown;
+                if (status != NodeStatus.Up)
+                {
+                    return $"{c.NodeName} is {status}; can't tell yet.";
+                }
+                var running = await s.Deployed.GetCodePackagesAsync(c.NodeName, c.App.Id, c.ServicePackage, ct);
+                return running.Any(x => x.Name == c.CodePackageName) ? "Still there." : null;
+            }
             // These are only found by listing what holds them, as their actions are.
-            if (entity is Entity.Replica or Entity.StorePath or Entity.CodePackage)
+            if (entity is Entity.Replica or Entity.StorePath)
             {
                 await ActionsCommand.ActionsAsync(s, entity, ct);
             }
-            return true;
+            return "Still there.";
         }
         catch (Exception ex) when (ex is CliFailure { Missing: true } or SfxException { Kind: ErrorKind.NotFound }
             || ex is ServiceFabricException sf && ClusterQueries.IsGone(sf))
         {
-            return false;
+            return null;
         }
     }
 }
