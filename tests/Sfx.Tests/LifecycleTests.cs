@@ -456,6 +456,31 @@ public class ApplicationLifecycleTests
     }
 
     [Fact]
+    public async Task A_request_the_client_gives_up_on_is_said_as_its_timeout_not_the_whole_uploads()
+    {
+        var folder = LocalPackageTests.PackageFolder("ShopType", "3.0.0");
+        var cluster = Shop()
+            .On("GetImageStoreConnectionStringAsync", "fabric:ImageStore")
+            .OnCall("UploadFileAsync")
+            .Throws("ProvisionApplicationTypeAsync", new TaskCanceledException());
+        var session = cluster.Session();
+        try
+        {
+            var operation = PackageUploads.Begin(session, "ShopType_3.0.0", "Upload ShopType 3.0.0");
+            await PackageUploads.RunAsync(session, operation, folder, "ShopType_3.0.0", ("ShopType", "3.0.0"));
+
+            var failed = Assert.Single(session.GetOperations());
+            Assert.Equal(
+                (OperationPhase.Failed, $"Uploaded to ShopType_3.0.0, but provisioning failed: timed out after {ClusterClientFactory.Timeout.TotalSeconds:0}s."),
+                (failed.Phase, failed.Detail));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task A_local_copy_that_cannot_be_removed_is_said_and_the_upload_still_finishes()
     {
         var folder = LocalPackageTests.PackageFolder("ShopType", "3.0.0");

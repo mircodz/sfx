@@ -46,7 +46,7 @@ public static class PackageUploads
         }
         catch (Exception ex)
         {
-            failure = Failure("The upload failed", ex);
+            failure = Failure("The upload failed", ex, timeout.IsCancellationRequested);
         }
         var leftover = CleanUp(uploaded);
 
@@ -67,7 +67,7 @@ public static class PackageUploads
         }
         catch (Exception ex)
         {
-            s.Finish(operation, OperationPhase.Failed, Failure($"Uploaded to {storePath}, but provisioning failed", ex));
+            s.Finish(operation, OperationPhase.Failed, Failure($"Uploaded to {storePath}, but provisioning failed", ex, timeout.IsCancellationRequested));
             return;
         }
         var started = DateTime.UtcNow;
@@ -106,11 +106,12 @@ public static class PackageUploads
         }
     }
 
-    private static string Failure(string what, Exception ex) => ex switch
+    /// <param name="ranOut">Whether the whole upload's <see cref="Timeout"/> ran out, rather than one request's.</param>
+    private static string Failure(string what, Exception ex, bool ranOut) => ex switch
     {
         SfxException refused => refused.Message,
-        OperationCanceledException => $"{what}: it took longer than {Timeout.TotalHours:0} hours.",
-        _ => $"{what}: {ex.GetBaseException().Message.TrimEnd('.')}.",
+        OperationCanceledException when ranOut => $"{what}: it took longer than {Timeout.TotalHours:0} hours.",
+        _ => $"{what}: {ClusterConnector.Describe(ex).TrimEnd('.')}.",
     };
 
     /// <summary>Reports on the uploading thread, never going backwards (files upload in parallel).</summary>

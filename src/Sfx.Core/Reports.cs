@@ -162,7 +162,7 @@ public sealed class ActionLog(string path, string? via = null)
         var now = DateTimeOffset.Now;
         // The file keeps whole seconds; the entry matches what a later read returns.
         var time = new DateTimeOffset(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, now.Offset);
-        var entry = new ActionLogEntry(time, Environment.UserName, context, endpoint, action, outcome.ReplaceLineEndings(" "), via);
+        var entry = new ActionLogEntry(time, Field(Environment.UserName), Field(context), Field(endpoint), Field(action), Field(outcome), via);
         string[] fields =
         [
             entry.Time.ToString(TimeFormat, CultureInfo.InvariantCulture),
@@ -175,6 +175,9 @@ public sealed class ActionLog(string path, string? via = null)
         File.AppendAllText(path, string.Join('\t', fields) + Environment.NewLine);
         return entry;
     }
+
+    /// <summary>One field as one line can hold it: a tab or line break (in a folder's name, say) would split the record.</summary>
+    private static string Field(string value) => value.ReplaceLineEndings(" ").Replace('\t', ' ');
 
     /// <summary>The last <paramref name="count"/> entries, oldest first; lines that don't parse are skipped.</summary>
     public IReadOnlyList<ActionLogEntry> ReadLast(int count = 1000)

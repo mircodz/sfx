@@ -369,4 +369,23 @@ public sealed class ActionRunnerTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public void Tabs_and_line_breaks_in_a_field_do_not_split_the_log_record()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"sfx-tabs-{Guid.NewGuid():N}.log");
+        try
+        {
+            var written = new ActionLog(path).Append("dev", "http://dev/", "Upload /tmp/a\tb\nc to store:/x", "failed: no\r\nway");
+
+            var read = Assert.Single(new ActionLog(path).ReadLast());
+
+            Assert.Equal(("Upload /tmp/a b c to store:/x", "failed: no way"), (read.Action, read.Outcome));
+            Assert.Equal(written, read);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }
