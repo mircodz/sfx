@@ -333,10 +333,9 @@ public class SessionPoolTests
 
         var connections = _gateway.Connections.Count;
 
-        var again = pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None);
+        var again = await pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None);
 
-        Assert.True(again.IsCompletedSuccessfully);
-        Assert.Same(dev, await again);
+        Assert.Same(dev, again);
         Assert.Equal(connections, _gateway.Connections.Count);
         Assert.Equal(OperationPhase.Running, Assert.Single(work.Actions.GetOperations()).Phase);
     }

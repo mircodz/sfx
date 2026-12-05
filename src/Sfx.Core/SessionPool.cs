@@ -13,7 +13,7 @@ namespace Sfx.Core;
 /// </summary>
 public sealed class SessionPool : IDisposable
 {
-    /// <summary>The most sessions kept. Which one goes first is the cache's choice (W-TinyLFU), not strictly the oldest.</summary>
+    /// <summary>The most sessions kept. Which one goes is the cache's choice, not necessarily the oldest.</summary>
     public const int Capacity = 8;
 
     /// <summary>How long a session not in use is kept.</summary>
@@ -209,7 +209,7 @@ public sealed class SessionPool : IDisposable
     private void GiveUp(string key, Task<ClusterSession?> load)
     {
         Unpin(key);
-        // Espresso drops a failed load once it notices, which may be after a retry finds it. The read also starts the idle time.
+        // The cache drops a failed load in its own time; a retry mustn't find it meanwhile. The read also starts the idle time.
         if (_sessions.GetIfPresent(key) == load && load is { IsCompleted: true, IsCompletedSuccessfully: false })
         {
             _sessions.Invalidate(key);
