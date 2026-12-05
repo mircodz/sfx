@@ -165,6 +165,8 @@ internal sealed class RunCommand(UiSession s, ActionDef definition, CliOptions o
         var failure = result.State switch
         {
             "failed" => new CliFailure(line, ExitCode.ClusterFailed),
+            // Finished: sfx stopped watching it itself, and the detail says why.
+            "timed-out" when result.Finished is not null => new CliFailure(line, ExitCode.Timeout),
             "timed-out" => new CliFailure($"{result.Description}: not done within {Output.Duration(wait)}; it may still be going on.", ExitCode.Timeout),
             _ => null,
         };

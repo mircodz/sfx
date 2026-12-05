@@ -411,6 +411,20 @@ public sealed class CliRunTests : IDisposable
     }
 
     [Fact]
+    public async Task Wait_says_why_it_stopped_watching_when_the_follow_gives_up_early()
+    {
+        var calls = new List<object?[]>();
+        var session = Session(Deactivating(NodeStatus.Disabled, calls).Throws(
+            "GetNodeInfoAsync",
+            new Microsoft.ServiceFabric.Common.Exceptions.ServiceFabricException("Invalid argument.", FabricErrorCodes.E_INVALIDARG, false)));
+
+        var result = await Run(session, "run", "node.deactivate", "node/_Node_0", "--yes", "--wait", "1h");
+
+        Assert.Equal(4, result.Code);
+        Assert.Equal("sfx: Deactivate _Node_0 (pause): timed-out. Stopped watching: Invalid argument; check the cluster.\n", result.Error);
+    }
+
+    [Fact]
     public async Task Wait_exits_1_when_the_change_fails()
     {
         var cluster = Upgradable().On("GetApplicationUpgradeAsync", _ => new ApplicationUpgradeProgressInfo(

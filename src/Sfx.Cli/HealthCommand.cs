@@ -61,9 +61,22 @@ internal static class HealthCommand
         Entity.Application a => s.Inspector.GetApplicationHealthAsync(a.Id, ct),
         Entity.Service v => s.Inspector.GetServiceHealthAsync(v.Id, ct),
         Entity.Partition p => s.Inspector.GetPartitionHealthAsync(new(p.Id), ct),
-        Entity.Replica r => s.Inspector.GetReplicaHealthAsync(new(r.Owner.Id), r.Id, ct),
+        Entity.Replica r => ReplicaReportAsync(s, r, ct),
         _ => throw CliFailure.Usage($"{entity.Name} has no health."),
     };
+
+    /// <summary>
+    /// The health store answers alike for a replica it hasn't heard of yet and one that doesn't exist, so the
+    /// partition's list says which it is.
+    /// </summary>
+    private static async Task<HealthReport> ReplicaReportAsync(UiSession s, Entity.Replica r, CancellationToken ct)
+    {
+        if (!(await s.Queries.GetReplicasAsync(new(r.Owner.Id), ct)).Any(x => x.Id == r.Id))
+        {
+            throw CliFailure.NotFound($"There's no replica {r.Id} in partition {r.Owner.Id}.");
+        }
+        return await s.Inspector.GetReplicaHealthAsync(new(r.Owner.Id), r.Id, ct);
+    }
 
     /// <summary>As the terminal UI shows it: the state, the evaluation chain indented by depth, then the events.</summary>
     internal static void Write(CliConsole console, HealthDto health)

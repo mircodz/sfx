@@ -537,6 +537,24 @@ public sealed class CliTests : IDisposable
         new(ReplicaStatus.Ready, health, new NodeName(node), $"addr{id}", replicaRole: role, replicaId: new ReplicaId(id));
 
     [Fact]
+    public async Task Health_of_a_replica_not_in_its_partition_is_not_found_and_of_one_not_reported_yet_unknown()
+    {
+        var session = Session(Partitioned().Throws(
+            "GetReplicaHealthAsync",
+            new Microsoft.ServiceFabric.Common.Exceptions.ServiceFabricException(
+                "Entity not found in Health Store.",
+                FabricErrorCodes.FABRIC_E_HEALTH_ENTITY_NOT_FOUND,
+                false)));
+
+        var listed = await Run(session, "health", $"replica/{PartitionId}/2");
+        var missing = await Run(session, "health", $"replica/{PartitionId}/999");
+
+        Assert.Equal((0, ""), (listed.Code, listed.Error));
+        Assert.StartsWith("State  Unknown", listed.Out);
+        Assert.Equal((1, $"sfx: There's no replica 999 in partition {PartitionId}.\n"), (missing.Code, missing.Error));
+    }
+
+    [Fact]
     public async Task Partitions_and_replicas_are_listed_per_service_or_cluster_wide()
     {
         var session = Session(Partitioned());
