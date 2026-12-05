@@ -36,14 +36,15 @@ public sealed record DeployedReplicaRow(
 /// <summary>What's deployed on a node: applications, their service packages, and those packages' code and replicas.</summary>
 public sealed class DeployedQueries(IServiceFabricClient client)
 {
-    // An application that isn't on the node (yet, or any more) answers 204 with no body, which the client can't read.
+    // An application that isn't on the node (yet, or any more) answers 204 with no body, which the client can't read:
+    // it finds no token where the list should start. Malformed or cut-off JSON fails differently and still fails.
     private static async Task<IEnumerable<T>> ListAsync<T>(Task<IEnumerable<T>> call)
     {
         try
         {
             return await call ?? [];
         }
-        catch (ServiceFabricException ex) when (ex.InnerException is Newtonsoft.Json.JsonReaderException)
+        catch (ServiceFabricException ex) when (ex.InnerException is Newtonsoft.Json.JsonReaderException { Message: "Unexpected JsonToken None." })
         {
             return [];
         }

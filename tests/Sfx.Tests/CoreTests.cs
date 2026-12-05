@@ -115,6 +115,18 @@ public class DeployedQueryTests
     }
 
     [Fact]
+    public async Task A_malformed_response_still_fails()
+    {
+        var malformed = new Microsoft.ServiceFabric.Common.Exceptions.ServiceFabricException(
+            "Failed to deserialize json response from server.",
+            new Newtonsoft.Json.JsonReaderException("Unexpected end when reading JSON. Path '[0]', line 1, position 12."));
+        var cluster = new FakeCluster().Throws("GetDeployedCodePackageInfoListAsync", malformed);
+
+        await Assert.ThrowsAsync<Microsoft.ServiceFabric.Common.Exceptions.ServiceFabricException>(
+            () => new DeployedQueries(cluster.Client).GetCodePackagesAsync("_Node_0", "orders", "OrdersPkg", default));
+    }
+
+    [Fact]
     public async Task Other_failures_still_fail()
     {
         var cluster = new FakeCluster().Throws(
