@@ -315,4 +315,71 @@ public sealed class ShellSessionTests : IDisposable
 
         Assert.EndsWith("Switch to it again to reconnect.", await tui.Message("Lost dev: "));
     }
+
+    private static readonly ApplicationRow App = new("App", "fabric:/App", "AppType", "1.0", "Ready", HealthState.Ok);
+
+    /// <summary>A cluster with no nodes, one application besides the system one and no services, counting each read.</summary>
+    private static FakeCluster Listing() => new FakeCluster()
+        .Paged<NodeInfo>("GetNodeInfoListAsync")
+        .Paged("GetApplicationInfoListAsync", CliTests.Orders)
+        .Paged<ServiceInfo>("GetServiceInfoListAsync");
+
+    /// <summary>A shell on <paramref name="session"/>, refreshed only when asked.</summary>
+    private static TuiHarness Showing(ClusterSession session) =>
+        new((app, store) => new Shell(app, session, new SessionPool(new ClusterConnector(BuiltInAuth.Providers)), store, TimeSpan.Zero));
+
+    [Fact]
+    public async Task Switching_back_to_a_kept_connection_returns_to_its_pages_as_they_were()
+    {
+        var dev = Session("dev", Listing());
+        using var tui = Showing(dev);
+        var shown = await tui.Ui(() =>
+        {
+            tui.Shell.Show([tui.Shell.Views.Applications(), tui.Shell.Views.Services(App)], replace: true);
+            tui.Shell.Pages[^1].Filter = "svc";
+            return tui.Shell.Pages;
+        });
+
+        await tui.Ui(() => tui.Shell.Use(Session("prod", Listing()), power: false));
+        var onProd = await tui.Ui(() => tui.Shell.Pages);
+        await tui.Ui(() => tui.Shell.Use(dev, power: false));
+
+        Assert.Equal("nodes", Assert.Single(onProd).Crumb);
+        Assert.Equal(shown, await tui.Ui(() => tui.Shell.Pages));
+        Assert.Equal("svc", shown[^1].Filter);
+    }
+
+    [Fact]
+    public async Task A_new_connection_opens_on_its_nodes_even_to_a_context_shown_before()
+    {
+        using var tui = Showing(Session("dev", Listing()));
+        await tui.Ui(() => tui.Shell.Keymap.RunCommand("apps"));
+
+        await tui.Ui(() => tui.Shell.Use(Session("dev", Listing()), power: false));
+
+        Assert.Equal("nodes", Assert.Single(await tui.Ui(() => tui.Shell.Pages)).Crumb);
+    }
+
+    [Fact]
+    public async Task Pages_of_a_connection_switched_away_from_are_read_again_only_once_switched_back()
+    {
+        var (devCluster, prodCluster) = (Listing(), Listing());
+        var dev = Session("dev", devCluster);
+        using var tui = Showing(dev);
+        int Reads(FakeCluster cluster, string method) => cluster.CallsTo(method).Count;
+        await tui.Ui(() => tui.Shell.Keymap.RunCommand("apps"));
+        await tui.Until(() => ((ResourceView<ApplicationRow>)tui.Shell.Pages[^1]).Table.Rows.Count > 0, "dev's applications");
+        var read = Reads(devCluster, "GetApplicationInfoListAsync");
+
+        await tui.Ui(() => tui.Shell.Use(Session("prod", prodCluster), power: false));
+        for (var refreshes = 1; refreshes <= 3; refreshes++)
+        {
+            await tui.Ui(() => tui.Shell.Keymap.RunCommand("refresh"));
+            await tui.Until(() => Reads(prodCluster, "GetNodeInfoListAsync") > refreshes, "prod's nodes read again");
+        }
+        Assert.Equal(read, Reads(devCluster, "GetApplicationInfoListAsync"));
+
+        await tui.Ui(() => tui.Shell.Use(dev, power: false));
+        await tui.Until(() => Reads(devCluster, "GetApplicationInfoListAsync") > read, "dev's applications read again");
+    }
 }

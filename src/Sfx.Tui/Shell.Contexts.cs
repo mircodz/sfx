@@ -9,8 +9,15 @@ namespace Sfx.Tui;
 /// <summary>Switching contexts: each connection gets its own session, pages and actions.</summary>
 internal sealed partial class Shell
 {
-    // One per connection, so an action started on a kept one can still run once switched away and back.
-    private readonly ConditionalWeakTable<ClusterSession, ActionSession> _sessions = [];
+    // One per connection, so an action started on a kept one can still run once switched away and back, and switching
+    // back finds its pages as they were; dropped once the pool closes the connection.
+    private readonly ConditionalWeakTable<ClusterSession, Workspace> _workspaces = [];
+
+    /// <summary>A connection's session, actions and pages, and the pages shown on it when last switched away, bottom first.</summary>
+    private sealed record Workspace(ActionSession Session, ActionFlow Flow, Views Views)
+    {
+        public IReadOnlyList<IResourceView> Shown { get; set; } = [];
+    }
 
     private void SwitchContext(string? name)
     {
@@ -124,14 +131,21 @@ internal sealed partial class Shell
         }
     }
 
-    /// <summary>Switches to a connected session, with power as its context is saved; internal so tests can switch without a cluster.</summary>
+    /// <summary>
+    /// Switches to a connected session, with power as its context is saved, on the pages it showed last or else its nodes;
+    /// internal so tests can switch without a cluster.
+    /// </summary>
     internal void Use(ClusterSession session, bool power)
     {
-        Attach(session, power);
+        if (_workspaces.TryGetValue(_session.Cluster, out var left))
+        {
+            left.Shown = Pages;
+        }
+        var shown = Attach(session, power).Shown;
         _summary.Content = StyledText.Empty();
         _summaryAt = default;
         _store.Active = session.Context.Name;
-        ShowRoot(_views.Nodes());
+        Show(shown is [] ? [_views.Nodes()] : shown, replace: true);
         try
         {
             _store.Save();
@@ -142,25 +156,37 @@ internal sealed partial class Shell
         }
     }
 
-    /// <summary>Its actions work on the session's pages and actions, which know nothing of what came before.</summary>
+    /// <summary>Its actions work on the session's own pages and actions, which know nothing of other sessions.</summary>
     [MemberNotNull(nameof(_session), nameof(_flow), nameof(_views))]
-    private void Attach(ClusterSession session, bool power)
+    private Workspace Attach(ClusterSession session, bool power)
     {
-        _session = _sessions.GetValue(session, s => new ActionSession(s, _log));
+        var workspace = _workspaces.GetValue(session, Open);
+        _session = workspace.Session;
+        _flow = workspace.Flow;
+        _views = workspace.Views;
         _power = power;
-        _flow = new ActionFlow(this, _session);
-        _views = new Views(_session, _flow);
         // Read now, so the actions that depend on them are offered by the time they're asked for.
         _ = _session.GetSystemServicesAsync(CancellationToken.None);
         _ = _session.ClusterUpgrades.IsAzureManagedAsync(CancellationToken.None);
+        return workspace;
     }
 
-    /// <summary>An action changed the cluster: what's shown of it is read again, if it's still the one shown.</summary>
+    private Workspace Open(ClusterSession cluster)
+    {
+        var session = new ActionSession(cluster, _log);
+        var flow = new ActionFlow(this, session);
+        return new Workspace(session, flow, new Views(session, flow));
+    }
+
+    /// <summary>An action changed the cluster: its pages forget what they read for actions, and what's shown is read again if it's of that cluster.</summary>
     internal void Changed(ActionSession session)
     {
+        if (_workspaces.TryGetValue(session.Cluster, out var workspace))
+        {
+            workspace.Views.ActionChanged();
+        }
         if (session == _session)
         {
-            _views.ActionChanged();
             Refresh();
         }
     }

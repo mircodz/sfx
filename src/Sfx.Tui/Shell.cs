@@ -70,6 +70,7 @@ internal sealed partial class Shell
         _finder = new Finder(app, _dialogs);
         Attach(session, session.Context.Power);
         pool.Lost += (cluster, ex) => Post(() => OnLost(cluster, ex));
+        pool.Closed += cluster => Post(() => _workspaces.Remove(cluster));
         _activity = new SessionActivity(_log);
         _contexts = Views.Contexts(store, () => _session.Context.Name, Connect, Resolve, pool.IsKept);
         _contexts.Reload = Refresh;
@@ -146,6 +147,9 @@ internal sealed partial class Shell
 
     /// <summary>The current context's pages and actions, for tests.</summary>
     internal Views Views => _views;
+
+    /// <summary>The pages shown, bottom first.</summary>
+    internal IReadOnlyList<IResourceView> Pages => [.. _navigator.Stack.Select(page => _pages[page.Content])];
 
     internal Dialogs Dialogs => _dialogs;
 
