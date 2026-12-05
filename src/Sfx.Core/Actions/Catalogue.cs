@@ -307,7 +307,7 @@ public static class Catalogue
             "Edit",
             Risk.Confirm,
             (t, i) => ApplicationLifecycle.Describe(t["name"], UpgradeRequest(i)),
-            (s, t, i, ct) => s.Lifecycle.UpgradeAsync(t["applicationId"], UpgradeRequest(i), ct),
+            null,
             "Services restart domain by domain with the new version or parameters.",
             Applies: t => t["applicationId"] != ClusterQueries.SystemApplicationId,
             Inputs: t =>
@@ -321,11 +321,14 @@ public static class Catalogue
             Check: (s, t, i, ct) => s.Lifecycle.CheckUpgradeAsync(t["applicationId"], UpgradeRequest(i), ct),
             Notes: async (s, t, i, ct) =>
                 (await s.Lifecycle.DroppedAsync(t["applicationId"], i["version"], ct)).Select(p => $"Drops {p} (not in {i["version"]})").ToList(),
-            Follow: (s, t, i, started) => async ct =>
-            {
-                var report = UpgradeReport.From(await s.Inspector.GetApplicationUpgradeAsync(t["applicationId"], ct));
-                return Settle.UpgradeSince(report, report.Target == i["version"], started);
-            },
+            Start: (s, t, i, ct) => StartUpgradeAsync(
+                async ct =>
+                {
+                    var report = UpgradeReport.From(await s.Inspector.GetApplicationUpgradeAsync(t["applicationId"], ct));
+                    return (report, report.Target == i["version"]);
+                },
+                ct => s.Lifecycle.UpgradeAsync(t["applicationId"], UpgradeRequest(i), ct),
+                ct),
             FollowFor: TimeSpan.FromHours(2)),
 
         new(
@@ -389,12 +392,7 @@ public static class Catalogue
                 i.Optional("configVersion"),
                 UpgradePlan.Find(i["mode"]),
                 ClusterPolicy(i) is not null),
-            (s, _, i, ct) => s.ClusterUpgrades.StartAsync(
-                i.Optional("codeVersion"),
-                i.Optional("configVersion"),
-                UpgradePlan.Find(i["mode"]),
-                ClusterPolicy(i),
-                ct),
+            null,
             "Nodes restart domain by domain on the new version or configuration.",
             // Azure's resource provider owns the upgrades of the clusters it manages.
             Applies: t => t.Optional("azureManaged") == "false",
@@ -413,13 +411,19 @@ public static class Catalogue
                 UpgradePlan.Find(i["mode"]),
                 ClusterPolicy(i),
                 ct),
-            Follow: (s, _, i, started) => async ct =>
-            {
-                var progress = await s.Inspector.GetClusterUpgradeAsync(ct);
-                var matches = (i.Optional("codeVersion") is not { } code || progress.CodeVersion == code)
-                    && (i.Optional("configVersion") is not { } config || progress.ConfigVersion == config);
-                return Settle.UpgradeSince(UpgradeReport.From(progress), matches, started);
-            },
+            Start: (s, _, i, ct) => StartUpgradeAsync(
+                async ct => await s.Inspector.FindClusterUpgradeAsync(ct) is { } progress
+                    ? (UpgradeReport.From(progress),
+                        (i.Optional("codeVersion") is not { } code || progress.CodeVersion == code)
+                        && (i.Optional("configVersion") is not { } config || progress.ConfigVersion == config))
+                    : (null, false),
+                ct => s.ClusterUpgrades.StartAsync(
+                    i.Optional("codeVersion"),
+                    i.Optional("configVersion"),
+                    UpgradePlan.Find(i["mode"]),
+                    ClusterPolicy(i),
+                    ct),
+                ct),
             FollowFor: UpgradeFollow),
 
         new(
@@ -595,6 +599,23 @@ public static class Catalogue
 
     private static Probe NodeReaches(ActionSession s, string node, string expected) => async ct =>
         Settle.NodeStatus(expected, (await s.Inspector.GetNodeAsync(node, ct)).NodeStatus?.ToString() ?? "");
+
+    /// <summary>
+    /// Starts an upgrade and follows the one it started: the report the cluster had before (however recent, and whatever
+    /// it upgraded to) doesn't count, so a quick earlier upgrade to the same version isn't taken for this one.
+    /// </summary>
+    private static async Task<Probe?> StartUpgradeAsync(
+        Func<CancellationToken, Task<(UpgradeReport? Report, bool Matches)>> read,
+        Func<CancellationToken, Task> start,
+        CancellationToken ct)
+    {
+        var before = (await read(ct)).Report?.Started;
+        var started = DateTime.UtcNow;
+        await start(ct);
+        return async probeCt => await read(probeCt) is ({ } report, var matches) && report.Started != before
+            ? Settle.UpgradeSince(report, matches, started)
+            : (OperationPhase.Running, "Waiting for the upgrade to start.");
+    }
 
     internal static async Task<UpgradeReport> UpgradeAsync(ActionSession s, Args target, CancellationToken ct) =>
         target["kind"] == "cluster"

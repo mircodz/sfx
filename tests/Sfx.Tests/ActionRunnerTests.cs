@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.ServiceFabric.Client.Exceptions;
 using Microsoft.ServiceFabric.Common;
 using Microsoft.ServiceFabric.Common.Exceptions;
@@ -70,6 +71,53 @@ public sealed class ActionRunnerTests
 
         Assert.Equal(OperationPhase.TimedOut, finished.Phase);
         Assert.Equal("Didn't finish within 1 second; check the cluster.", finished.Detail);
+    }
+
+    [Fact]
+    public async Task A_caller_that_goes_away_while_the_cluster_is_checked_changes_nothing()
+    {
+        using var caller = new CancellationTokenSource();
+        var cluster = new FakeCluster()
+            .On("GetClusterManifestAsync", new ClusterManifest("<ClusterManifest xmlns=\"http://schemas.microsoft.com/2011/01/fabric\" />"))
+            .On("GetProvisionedFabricCodeVersionInfoListAsync", _ =>
+            {
+                caller.Cancel();
+                return (IEnumerable<FabricCodeVersionInfo>)[new FabricCodeVersionInfo("10.1")];
+            })
+            .OnCall("StartClusterUpgradeAsync");
+        var session = cluster.Session();
+        var target = new Args(new Dictionary<string, string> { ["name"] = "test", ["azureManaged"] = "false" });
+        var inputs = new Args(new Dictionary<string, string> { ["codeVersion"] = "10.1", ["mode"] = "monitored-rollback" });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => new ActionRunner(session).RunAsync("cluster.upgrade", target, inputs, _ => { }, _ => true, caller.Token));
+
+        Assert.Empty(cluster.CallsTo("StartClusterUpgradeAsync"));
+        Assert.Empty(session.ReadLog(10));
+    }
+
+    [Fact]
+    public async Task A_node_back_up_before_the_restart_request_answers_counts_as_restarted()
+    {
+        var back = DateTime.MaxValue;
+        var cluster = new FakeCluster()
+            .OnCall("RestartNodeAsync", _ =>
+            {
+                back = DateTime.UtcNow;
+                Thread.Sleep(TimeSpan.FromSeconds(1.5));
+            })
+            .On("GetNodeInfoAsync", _ => new NodeInfo(
+                name: new NodeName("_Node_1"),
+                nodeStatus: NodeStatus.Up,
+                instanceId: "7",
+                nodeUpTimeInSeconds: ((long)(DateTime.UtcNow - back).TotalSeconds).ToString(CultureInfo.InvariantCulture)));
+        var session = Fast(cluster);
+        session.FollowTimeout = TimeSpan.FromSeconds(3);
+
+        var started = await new ActionRunner(session).RunAsync("node.restart", UpNode, new Args(new Dictionary<string, string>()), _ => { }, _ => true, default);
+        var finished = await session.WhenFinishedAsync(started, TimeSpan.FromSeconds(10), default);
+
+        Assert.Equal((OperationPhase.Done, "Node is Up again."), (finished.Phase, finished.Detail));
     }
 
     [Theory]

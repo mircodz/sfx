@@ -425,6 +425,21 @@ public sealed class CliRunTests : IDisposable
     }
 
     [Fact]
+    public async Task Wait_does_not_take_the_upgrade_reported_before_the_change_for_the_one_it_started()
+    {
+        var earlier = new ApplicationUpgradeProgressInfo(
+            targetApplicationTypeVersion: "2.0.0",
+            upgradeState: UpgradeState.RollingForwardCompleted,
+            startTimestampUtc: DateTime.UtcNow.AddSeconds(-30).ToString("o"));
+        var cluster = Upgradable().On("GetApplicationUpgradeAsync", earlier);
+
+        var result = await Run(Session(cluster), "run", "application.upgrade", "fabric:/orders", "--arg", "version=2.0.0", "--yes", "--wait", "1s");
+
+        Assert.Equal(4, result.Code);
+        Assert.Single(cluster.CallsTo("StartApplicationUpgradeAsync"));
+    }
+
+    [Fact]
     public async Task Wait_exits_1_when_the_change_fails()
     {
         var cluster = Upgradable().On("GetApplicationUpgradeAsync", _ => new ApplicationUpgradeProgressInfo(

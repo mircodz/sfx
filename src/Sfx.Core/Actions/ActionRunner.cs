@@ -21,10 +21,15 @@ public sealed class ActionRunner(ActionSession session, CancellationToken stoppi
         CancellationToken cancellationToken)
     {
         var action = await CheckAsync(id, target, inputs, gate, confirmed, cancellationToken);
-        // Checked and confirmed: the caller going away mustn't stop the change halfway, unlogged and unfollowed.
         using var run = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         run.CancelAfter(Timeout);
-        var description = await action.DescribeAsync(session, target, inputs, run.Token);
+        string description;
+        using (var checking = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, run.Token))
+        {
+            description = await action.DescribeAsync(session, target, inputs, checking.Token);
+        }
+        // Checked and confirmed: from here the caller going away mustn't stop the change halfway, unlogged and unfollowed.
+        cancellationToken.ThrowIfCancellationRequested();
         var probe = await ChangeAsync(action, description, target, inputs, run.Token);
         return session.Track(action.Id, Catalogue.EntityOf(action.Kind, target), description, probe, action.FollowFor);
     }
@@ -78,6 +83,8 @@ public sealed class ActionRunner(ActionSession session, CancellationToken stoppi
     /// <summary>Makes the change, logging why it failed; returns how to follow it.</summary>
     private async Task<Probe?> ChangeAsync(ActionDef action, string description, Args target, Args inputs, CancellationToken ct)
     {
+        // Asked for now: a change quicker than the answer (a node restarting) still counts as after it.
+        var requested = DateTime.UtcNow;
         try
         {
             if (action.Start is { } start)
@@ -103,14 +110,14 @@ public sealed class ActionRunner(ActionSession session, CancellationToken stoppi
             session.TryLog(description, ex.GetBaseException().Message);
             throw;
         }
-        return Follow(action, target, inputs);
+        return Follow(action, target, inputs, requested);
     }
 
-    private Probe? Follow(ActionDef action, Args target, Args inputs)
+    private Probe? Follow(ActionDef action, Args target, Args inputs, DateTime requested)
     {
         try
         {
-            return action.Follow?.Invoke(session, target, inputs, DateTime.UtcNow);
+            return action.Follow?.Invoke(session, target, inputs, requested);
         }
         // A change that can't be followed is done once requested.
         catch (SfxException)
