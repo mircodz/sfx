@@ -60,6 +60,12 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
             Dialogs.Warn(OneRowAtATime);
             return;
         }
+        // Typing the context's name (to roll back the cluster's upgrade) isn't swapped for a count of rows.
+        if (targets.Any(t => action.ConfirmText?.Invoke(t) == Context))
+        {
+            Dialogs.Warn($"that action on the cluster works on its own row, confirmed by typing {Context}; esc clears the marks");
+            return;
+        }
 
         var title = $"{action.Title} {Noun(action.Kind)}: {targets.Count} marked {(targets.Count == 1 ? "row" : "rows")}";
         var flags = Flags(action, targets[0]);

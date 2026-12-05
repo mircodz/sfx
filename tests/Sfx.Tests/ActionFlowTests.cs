@@ -363,7 +363,7 @@ otes.txt", "notes.txt", false, 12, null, null, null, false)));
     }
 
     [Fact]
-    public async Task Rolling_back_the_cluster_with_applications_asks_to_type_how_many_and_applications_alone_a_yes()
+    public async Task Rolling_back_the_cluster_with_applications_is_refused_and_applications_alone_ask_a_yes()
     {
         var report = new UpgradeReport("RollingForwardPending", "Monitored", "2.0.0", "UD2", "", null, "None", "", "", [], "UD1", [], []);
         UpgradeRow Upgrading(string kind, string name) => new(name, kind, kind == "cluster" ? null : name, "1.0.0", report);
@@ -371,10 +371,7 @@ otes.txt", "notes.txt", false, 12, null, null, null, false)));
         var rollback = await tui.Ui(() => tui.Shell.Views.UpgradeActions().Single(a => a.Id == "upgrade.rollback"));
 
         await tui.Ui(() => rollback.RunAll!([Upgrading("cluster", "cluster"), Upgrading("application", "fabric:/App")], null, () => { }));
-        var mixed = await tui.Dialog<ConfirmDialog>();
-        Assert.Equal((ConfirmRisk.Destructive, "2"), (mixed.Risk, mixed.ConfirmText));
-        tui.Type("\x1b");
-        await tui.Until(() => tui.App.TopOverlay is null, "the dialog to close");
+        await tui.Message("that action on the cluster works on its own row, confirmed by typing test");
 
         await tui.Ui(() => rollback.RunAll!([Upgrading("application", "fabric:/A"), Upgrading("application", "fabric:/B")], null, () => { }));
         Assert.Equal(ConfirmRisk.Normal, (await tui.Dialog<ConfirmDialog>()).Risk);
