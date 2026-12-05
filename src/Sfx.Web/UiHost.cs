@@ -8,6 +8,7 @@ public sealed record ConnectingDto(string Context, IReadOnlyList<string> Message
 
 /// <param name="ReadOnly">After folder rules: a read-only folder makes every context in it read-only.</param>
 /// <param name="Label">From the nearest folder that sets one.</param>
+/// <param name="Kept">Whether its connection is kept, so switching to it is immediate.</param>
 public sealed record ContextDto(
     string Name,
     string Endpoint,
@@ -17,7 +18,8 @@ public sealed record ContextDto(
     bool Saved,
     string? Folder,
     string? Label,
-    string? Color);
+    string? Color,
+    bool Kept);
 
 public sealed record FolderDto(string Path, string? Label, string? Color, bool ReadOnly);
 
@@ -227,10 +229,10 @@ public sealed class UiHost
         return _readOnly ? resolved with { Context = resolved.Context with { ReadOnly = true, Power = false } } : resolved;
     }
 
-    private static ContextDto Dto(ResolvedContext r, bool saved)
+    private ContextDto Dto(ResolvedContext r, bool saved)
     {
         var c = r.Context;
-        return new(c.Name, c.Endpoint, c.Auth.Count > 0 ? c.Auth : ["none"], c.ReadOnly, c.Power, saved, c.Folder, r.Label, r.Color);
+        return new(c.Name, c.Endpoint, c.Auth.Count > 0 ? c.Auth : ["none"], c.ReadOnly, c.Power, saved, c.Folder, r.Label, r.Color, _pool.IsKept(c));
     }
 
     /// <summary>Folder label and color for a saved context; one given on the command line has none.</summary>

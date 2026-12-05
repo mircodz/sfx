@@ -26,6 +26,8 @@ public sealed class SessionPool : IDisposable
     private readonly Dictionary<string, string> _keys = [];
     // Pinned sessions the cache let go of, disposed once released; one it pushed out (not evicted) can be taken back.
     private readonly List<(ClusterSession Session, bool PushedOut)> _parked = [];
+    // The open session each key would switch to at once: kept by the cache, or pushed out while pinned and so taken back.
+    private readonly Dictionary<string, ClusterSession> _kept = [];
     // For tests: keys to treat as pushed out to make room, since which entry the cache picks is its choice.
     private readonly HashSet<string> _pushingOut = [];
     private IDisposable? _current;
@@ -48,6 +50,18 @@ public sealed class SessionPool : IDisposable
 
     /// <summary>A kept session failed its check when reused, its credentials or its cluster gone, and was evicted.</summary>
     public event Action<ClusterSession, Exception>? Lost;
+
+    /// <summary>A session was closed, so what was kept for it can go.</summary>
+    public event Action<ClusterSession>? Closed;
+
+    /// <summary>Whether switching to <paramref name="context"/>, as it is now, finds its session kept rather than connecting.</summary>
+    public bool IsKept(ClusterContext context)
+    {
+        lock (_lock)
+        {
+            return _kept.ContainsKey(Key(context));
+        }
+    }
 
     /// <summary>
     /// The session for <paramref name="context"/>, which becomes the one in use. A kept one comes back at once, the task
@@ -82,6 +96,7 @@ public sealed class SessionPool : IDisposable
     /// <summary>Forgets <paramref name="session"/>, e.g. once the cluster turns its credentials down, so the next switch connects again.</summary>
     public void Evict(ClusterSession session)
     {
+        Forget(session);
         lock (_lock)
         {
             var parked = _parked.FindIndex(p => p.Session == session);
@@ -129,6 +144,10 @@ public sealed class SessionPool : IDisposable
             if (session is not null && Pinned(key, session))
             {
                 _parked.Add((session, pushedOut));
+                if (!pushedOut)
+                {
+                    Forget(session);
+                }
                 return;
             }
         }
@@ -142,12 +161,16 @@ public sealed class SessionPool : IDisposable
         TakeBack(key) is { } parked
             ? Task.FromResult<ClusterSession?>(parked)
             // Off the caller's thread: signing in may block before it first awaits.
-            : Task.Run(() => ConnectAsync(context, notify));
+            : Task.Run(() => ConnectAsync(key, context, notify));
 
-    private async Task<ClusterSession?> ConnectAsync(ClusterContext context, Func<string, Task> notify)
+    private async Task<ClusterSession?> ConnectAsync(string key, ClusterContext context, Func<string, Task> notify)
     {
         var session = await _connector.ConnectAsync(context, notify, CancellationToken.None);
         session.Released += Released;
+        lock (_lock)
+        {
+            _kept[key] = session;
+        }
         return session;
     }
 
@@ -258,11 +281,26 @@ public sealed class SessionPool : IDisposable
     /// <summary>A read, after which a session no longer pinned expires once idle for <see cref="IdleTime"/>.</summary>
     private void Touch(string key) => _ = _sessions.GetIfPresent(key);
 
-    private static void Close(ClusterSession? session)
+    private void Close(ClusterSession? session)
     {
         if (session is not null)
         {
+            Forget(session);
             _ = session.DisposeAsync().AsTask();
+            Closed?.Invoke(session);
+        }
+    }
+
+    /// <summary>Switching to <paramref name="session"/>'s context no longer finds it.</summary>
+    private void Forget(ClusterSession session)
+    {
+        var key = Key(session.Context);
+        lock (_lock)
+        {
+            if (_kept.GetValueOrDefault(key) == session)
+            {
+                _kept.Remove(key);
+            }
         }
     }
 

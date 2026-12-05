@@ -71,7 +71,7 @@ internal sealed partial class Shell
         Attach(session, session.Context.Power);
         pool.Lost += (cluster, ex) => Post(() => OnLost(cluster, ex));
         _activity = new SessionActivity(_log);
-        _contexts = Views.Contexts(store, () => _session.Context.Name, Connect, Resolve);
+        _contexts = Views.Contexts(store, () => _session.Context.Name, Connect, Resolve, pool.IsKept);
         _contexts.Reload = Refresh;
 
         _keymap.Global.Add(GlobalActions());

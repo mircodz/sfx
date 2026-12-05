@@ -156,14 +156,32 @@ public class UiHostTests
     }
 
     /// <summary>A host on dev whose pool keeps up to <paramref name="capacity"/> connections, all through <paramref name="gateway"/>.</summary>
-    private static async Task<(UiHost Host, SessionPool Pool)> Pooled(StubGateway gateway, string toml = Config, int capacity = SessionPool.Capacity)
+    private static Task<(UiHost Host, SessionPool Pool)> Pooled(StubGateway gateway, string toml = Config, int capacity = SessionPool.Capacity) =>
+        Pooled(gateway, Host(toml).Store, capacity);
+
+    private static async Task<(UiHost Host, SessionPool Pool)> Pooled(StubGateway gateway, ContextStore store, int capacity = SessionPool.Capacity)
     {
-        var (_, store) = Host(toml);
         var pool = new SessionPool(new ClusterConnector([.. BuiltInAuth.Providers, gateway]), capacity: capacity);
         Task<ClusterSession> Connect(string name) => pool.GetAsync(store.Resolve(store.Find(name)!).Context, _ => Task.CompletedTask, CancellationToken.None);
         await Connect("prod-weu");
         var dev = await Connect("dev");
         return (new UiHost(dev, store, pool, new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-host-{Guid.NewGuid():N}.log")), "0.0.0"), pool);
+    }
+
+    [Fact]
+    public async Task Contexts_say_which_connections_are_kept_as_saved_now()
+    {
+        var (_, store) = Host(Config + "\n[contexts.test]\nendpoint = \"test:19080\"\n");
+        var (host, _) = await Pooled(new StubGateway(), store);
+        bool Kept(string name) => host.Contexts().Contexts.Single(c => c.Name == name).Kept;
+
+        Assert.True(Kept("dev"));
+        Assert.True(Kept("prod-weu"));
+        Assert.False(Kept("test"));
+
+        store.Set(store.Find("prod-weu")! with { Endpoint = "prod-weu2:19080" });
+
+        Assert.False(Kept("prod-weu"));
     }
 
     [Fact]

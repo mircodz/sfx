@@ -88,6 +88,18 @@ public sealed class ShellSessionTests : IDisposable
     }
 
     [Fact]
+    public async Task The_contexts_page_marks_the_one_in_use_and_those_whose_connection_is_kept()
+    {
+        _store.Set(new ClusterContext("test", "http://127.0.0.1:3", [], new AuthOptions()));
+        var page = Views.Contexts(_store, () => "dev", _ => { }, kept: c => c.Name != "test");
+
+        (await page.LoadAsync(CancellationToken.None))();
+
+        var name = page.Table.Columns.Single(c => c.Header == "NAME");
+        Assert.Equal(["dev *", "prod connected", "test"], page.Table.Rows.Select(row => name.Render(row).PlainText));
+    }
+
+    [Fact]
     public void The_confirmation_says_which_cluster_it_is_for()
     {
         Assert.StartsWith("dev: Reset the load of partition", ResetLoad(Shell(cluster: new FakeCluster())).Headline);

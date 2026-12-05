@@ -97,6 +97,19 @@ public class SessionPoolTests
     }
 
     [Fact]
+    public async Task It_says_which_contexts_it_keeps_as_they_are_now()
+    {
+        await Get("dev");
+        await Get("prod");
+
+        Assert.True(_pool.IsKept(Context("dev")));
+        Assert.True(_pool.IsKept(Context("prod")));
+        Assert.False(_pool.IsKept(Context("test")));
+        Assert.False(_pool.IsKept(Context("dev") with { Endpoint = "http://dev2:19080" }));
+        Assert.False(_pool.IsKept(Context("dev", readOnly: true)));
+    }
+
+    [Fact]
     public void The_fingerprint_ignores_the_order_of_options_but_not_their_values()
     {
         static ClusterContext With(params (string Key, string Value)[] options)
@@ -248,13 +261,18 @@ public class SessionPoolTests
     }
 
     [Fact]
-    public async Task An_evicted_session_is_disposed_and_connects_again()
+    public async Task An_evicted_session_is_forgotten_closed_and_connects_again()
     {
         var dev = await Get("dev");
         await Get("prod");
 
+        var closed = new TaskCompletionSource<ClusterSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pool.Closed += session => closed.TrySetResult(session);
+
         _pool.Evict(dev);
 
+        Assert.False(_pool.IsKept(dev.Context));
+        Assert.Same(dev, await closed.Task.WaitAsync(Patience));
         await Connection(0).Disposed.WaitAsync(Patience);
         Assert.NotSame(dev, await Get("dev"));
     }
@@ -327,6 +345,7 @@ public class SessionPoolTests
         await PushOutAsync(pool, dev);
 
         var connections = _gateway.Connections.Count;
+        Assert.True(pool.IsKept(dev.Context));
 
         var again = await pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None);
 
@@ -345,6 +364,7 @@ public class SessionPoolTests
 
         pool.Evict(dev);
 
+        Assert.False(pool.IsKept(dev.Context));
         Assert.NotSame(dev, await pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None));
     }
 

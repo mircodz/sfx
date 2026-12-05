@@ -149,11 +149,13 @@ public sealed partial class Views(ActionSession session, IActionHost host)
     /// folders give them; opening one calls <paramref name="use"/> instead of navigating.
     /// </summary>
     /// <param name="resolve">How a saved context is applied; by default, its folders' rules.</param>
+    /// <param name="kept">Whether a context, as applied, has its connection kept; none is by default.</param>
     public static ResourceView<ResolvedContext> Contexts(
         ContextStore store,
         Func<string> current,
         Action<ClusterContext> use,
-        Func<ClusterContext, ResolvedContext>? resolve = null) =>
+        Func<ClusterContext, ResolvedContext>? resolve = null,
+        Func<ClusterContext, bool>? kept = null) =>
         new ResourceView<ResolvedContext>(
             "contexts",
             "contexts",
@@ -167,17 +169,19 @@ public sealed partial class Views(ActionSession session, IActionHost host)
                 },
                 Empty = $"no contexts; sfx context add <name> <endpoint> saves one",
             }
-            .Column(
-                "NAME",
-                Constraint.Fill(1),
-                c => c.Context.Name == current() ? Colored(c.Context.Name + " *", Theme.Current.Accent) : Plain(c.Context.Name),
-                c => c.Context.Name)
+            .Column("NAME", Constraint.Fill(1), c => ContextName(c.Context, current(), kept), c => c.Context.Name)
             .Column("FOLDER", Constraint.Fill(1), Folder, c => new FolderOrder(c.Context.Folder, c.Context.Name))
             .Column("AUTH", Constraint.Length(14), c => Plain(c.Context.Auth.Count > 0 ? string.Join(",", c.Context.Auth) : "none"))
             .Column("MODE", Constraint.Length(9), c => Plain(ContextCommand.Mode(c.Context)))
             .Column("ENDPOINT", Constraint.Fill(2), c => Plain(c.Context.Endpoint), c => c.Context.Endpoint)
             .Sorting("FOLDER")
             .Grouping("FOLDER", FolderSummary);
+
+    /// <summary>The one in use marked with *, one whose connection is kept with "connected".</summary>
+    private static StyledText ContextName(ClusterContext context, string current, Func<ClusterContext, bool>? kept) =>
+        context.Name == current ? Colored(context.Name + " *", Theme.Current.Accent)
+        : kept?.Invoke(context) == true ? Plain(context.Name).Append(" connected", Theme.Current.MutedStyle)
+        : Plain(context.Name);
 
     /// <summary>"prod/europe PROD": the path, so filtering matches it, then the label in the folder's color.</summary>
     private static StyledText Folder(ResolvedContext context) =>
