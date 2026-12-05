@@ -28,9 +28,9 @@ public sealed record UpgradePlan(string Id, string Title, string Hint, UpgradeMo
 
     public bool Monitored => Mode == UpgradeMode.Monitored;
 
-    /// <summary>The plan with this <see cref="Id"/>; a <see cref="RefusedException"/> otherwise.</summary>
+    /// <summary>The plan with this <see cref="Id"/>; a <see cref="SfxException"/> otherwise.</summary>
     public static UpgradePlan Find(string id) =>
-        All.FirstOrDefault(p => p.Id == id) ?? throw new RefusedException($"Unknown upgrade mode '{id}'.");
+        All.FirstOrDefault(p => p.Id == id) ?? throw SfxException.Invalid($"Unknown upgrade mode '{id}'.");
 
     /// <summary>
     /// The plan a running upgrade follows, from the mode and failure action it reports; null when it doesn't say. A
@@ -43,6 +43,10 @@ public sealed record UpgradePlan(string Id, string Title, string Hint, UpgradeMo
         UpgradeMode.UnmonitoredManual => UnmonitoredManual,
         _ => null,
     };
+
+    public static UpgradePlan? Of(UpgradeReport report) => Of(
+        Enum.TryParse<UpgradeMode>(report.Mode, out var mode) ? mode : null,
+        Enum.TryParse<FailureAction>(report.OnFailure, out var onFailure) ? onFailure : null);
 
     /// <summary>What a running upgrade is switched to, for <c>UpdateApplicationUpgrade</c> and <c>UpdateClusterUpgrade</c>.</summary>
     internal RollingUpgradeUpdateDescription UpdateDescription() => new(Mode, failureAction: OnFailure);

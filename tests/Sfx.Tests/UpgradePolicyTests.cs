@@ -1,5 +1,4 @@
 using Sfx.Core;
-using Sfx.Core.Auth;
 using Sfx.Web;
 
 namespace Sfx.Tests;
@@ -93,10 +92,10 @@ public class UpgradePolicyTests
     [InlineData("maxPercentUnhealthyReplicasPerPartition", "50%", "Max unhealthy replicas per partition must be a percentage from 0 to 100.")]
     public void Names_the_field_it_cannot_read(string name, string value, string message)
     {
-        var ex = Assert.Throws<RefusedException>(() => UpgradePolicy.Parse(Inputs((name, value)), monitored: true));
+        var ex = Assert.Throws<SfxException>(() => UpgradePolicy.Parse(Inputs((name, value)), monitored: true));
 
         Assert.Equal(message, ex.Message);
-        Assert.False(ex.Conflict);
+        Assert.Equal(ErrorKind.Invalid, ex.Kind);
     }
 
     [Theory]
@@ -113,7 +112,7 @@ public class UpgradePolicyTests
     public void Timeouts_and_health_checks_need_a_monitored_upgrade(string name, string value)
     {
         Assert.NotNull(UpgradePolicy.Parse(Inputs((name, value)), monitored: true));
-        var ex = Assert.Throws<RefusedException>(() => UpgradePolicy.Parse(Inputs((name, value)), monitored: false));
+        var ex = Assert.Throws<SfxException>(() => UpgradePolicy.Parse(Inputs((name, value)), monitored: false));
 
         Assert.Equal("Timeouts and health checks only apply to monitored upgrades.", ex.Message);
     }
@@ -129,9 +128,7 @@ public class UpgradePolicyTests
     [Fact]
     public async Task The_action_refuses_monitoring_settings_on_an_unmonitored_upgrade_before_reaching_the_cluster()
     {
-        var context = new ClusterContext("test", "localhost", [], new AuthOptions(), false, false);
-        var cluster = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(null!));
-        var session = new UiSession(cluster, new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-test-{Guid.NewGuid():N}.log")), "0.0.0");
+        var session = new FakeCluster().Session();
         var target = new Dictionary<string, string>
         {
             ["applicationId"] = "orders",
@@ -142,7 +139,7 @@ public class UpgradePolicyTests
         var action = WebActions.For(session, "application", target).Single(a => a.Id == "application.upgrade");
         var inputs = new Dictionary<string, string> { ["version"] = "1.0.0", ["mode"] = "unmonitored-auto", ["policy.upgradeTimeout"] = "3600" };
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             WebActions.RunAsync(session, action.Id, new ActionRequest(new(action.Target), inputs, null, action.Signature), default));
         Assert.Equal("Timeouts and health checks only apply to monitored upgrades.", ex.Message);
     }

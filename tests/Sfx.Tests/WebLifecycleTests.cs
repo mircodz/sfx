@@ -5,7 +5,7 @@ using Microsoft.ServiceFabric.Client.Exceptions;
 using Microsoft.ServiceFabric.Common;
 using Microsoft.ServiceFabric.Common.Exceptions;
 using Sfx.Core;
-using Sfx.Core.Auth;
+using Sfx.Core.Actions;
 using Sfx.Web;
 using StoreFile = Microsoft.ServiceFabric.Common.FileInfo;
 
@@ -27,12 +27,8 @@ public sealed class WebLifecycleTests : IDisposable
         }
     }
 
-    private UiSession Session(FakeCluster? cluster = null, bool readOnly = false, bool power = false)
-    {
-        var context = new ClusterContext("test", "localhost", [], new AuthOptions(), readOnly, power);
-        var session = new ClusterSession(context, new Uri("http://localhost:19080"), new ClusterQueries(cluster?.Client!));
-        return new UiSession(session, new ActionLog(Path.Combine(_scratch, "actions.log")), "0.0.0");
-    }
+    private UiSession Session(FakeCluster? cluster = null, bool readOnly = false) =>
+        (cluster ?? new FakeCluster()).Session(readOnly, log: Path.Combine(_scratch, "actions.log"));
 
     private static Task<ActionResult> Run(UiSession session, ActionDto action, Dictionary<string, string>? inputs = null, string? confirm = null) =>
         WebActions.RunAsync(session, action.Id, new ActionRequest(new(action.Target), inputs, confirm, action.Signature), default);
@@ -45,12 +41,12 @@ public sealed class WebLifecycleTests : IDisposable
     {
         var dto = ApiLifecycle.Type(Session(), Type(), []);
 
-        var create = dto.Actions.Single(a => a.Id == "create-application");
+        var create = dto.Actions.Single(a => a.Id == "type.create-application");
         Assert.True(create.Form);
         Assert.Equal(
             [("name", "text", "fabric:/"), ("param:Count", "text", "3"), ("param:Port", "text", "8080")],
             create.Inputs.Select(i => (i.Name, i.Kind, i.Default)).ToList());
-        var unprovision = dto.Actions.Single(a => a.Id == "unprovision-type");
+        var unprovision = dto.Actions.Single(a => a.Id == "type.unprovision");
         Assert.Equal("destructive", unprovision.Risk);
         Assert.Equal("1.0.0", unprovision.ConfirmText);
     }
@@ -61,8 +57,8 @@ public sealed class WebLifecycleTests : IDisposable
         var dto = ApiLifecycle.Type(Session(), Type(), ["fabric:/shop"]);
 
         Assert.Equal(["fabric:/shop"], dto.Applications);
-        Assert.DoesNotContain(dto.Actions, a => a.Id == "unprovision-type");
-        Assert.Contains(dto.Actions, a => a.Id == "create-application");
+        Assert.DoesNotContain(dto.Actions, a => a.Id == "type.unprovision");
+        Assert.Contains(dto.Actions, a => a.Id == "type.create-application");
     }
 
     [Fact]
@@ -83,7 +79,7 @@ public sealed class WebLifecycleTests : IDisposable
             }))
             .OnCall("CreateApplicationAsync");
         var session = Session(cluster);
-        var create = ApiLifecycle.Type(session, Type(), []).Actions.Single(a => a.Id == "create-application");
+        var create = ApiLifecycle.Type(session, Type(), []).Actions.Single(a => a.Id == "type.create-application");
 
         var result = await Run(session, create, new() { ["name"] = "shop", ["param:Port"] = "8080", ["param:Count"] = "5" });
 
@@ -105,7 +101,10 @@ public sealed class WebLifecycleTests : IDisposable
     [Fact]
     public void An_application_offers_creating_a_service_of_its_types()
     {
-        var create = WebActions.For(Session(), "application", Application("CounterType=Stateful\nWebType=Stateless")).Single(a => a.Id == "create-service");
+        var create = WebActions.For(
+            Session(),
+            "application",
+            Application("CounterType=Stateful\nWebType=Stateless")).Single(a => a.Id == "application.create-service");
 
         Assert.True(create.Form);
         var inputs = create.Inputs.ToDictionary(i => i.Name);
@@ -122,17 +121,17 @@ public sealed class WebLifecycleTests : IDisposable
     [Fact]
     public void Creating_a_service_is_not_offered_without_service_types_or_on_the_system_application()
     {
-        Assert.DoesNotContain(WebActions.For(Session(), "application", Application("")), a => a.Id == "create-service");
+        Assert.DoesNotContain(WebActions.For(Session(), "application", Application("")), a => a.Id == "application.create-service");
         var system = Application("X=Stateful");
         system["applicationId"] = ClusterQueries.SystemApplicationId;
-        Assert.DoesNotContain(WebActions.For(Session(), "application", system), a => a.Id == "create-service");
+        Assert.DoesNotContain(WebActions.For(Session(), "application", system), a => a.Id == "application.create-service");
     }
 
     [Fact]
     public async Task Creating_a_service_needs_a_name_and_a_type_it_offered()
     {
         var session = Session();
-        var create = WebActions.For(session, "application", Application("CounterType=Stateful")).Single(a => a.Id == "create-service");
+        var create = WebActions.For(session, "application", Application("CounterType=Stateful")).Single(a => a.Id == "application.create-service");
         Dictionary<string, string> Inputs(string name, string type) => new()
         {
             ["name"] = name,
@@ -143,10 +142,10 @@ public sealed class WebLifecycleTests : IDisposable
             ["persisted"] = "yes",
         };
 
-        var unnamed = await Assert.ThrowsAsync<ActionException>(() => Run(session, create, Inputs("fabric:/shop/", "CounterType")));
+        var unnamed = await Assert.ThrowsAsync<SfxException>(() => Run(session, create, Inputs("fabric:/shop/", "CounterType")));
         Assert.Equal("Give the service a name.", unnamed.Message);
-        var other = await Assert.ThrowsAsync<ActionException>(() => Run(session, create, Inputs("Counter", "OtherType")));
-        Assert.Equal(400, other.Status);
+        var other = await Assert.ThrowsAsync<SfxException>(() => Run(session, create, Inputs("Counter", "OtherType")));
+        Assert.Equal(400, WebServer.StatusOf(other.Kind));
     }
 
     [Fact]
@@ -190,7 +189,7 @@ public sealed class WebLifecycleTests : IDisposable
     {
         var cluster = new FakeCluster().On("GetServiceDescriptionAsync", Counter()).OnCall("UpdateServiceAsync");
         var session = Session(cluster);
-        return (cluster, session, WebActions.For(session, "service", CounterTarget()).Single(a => a.Id == "edit-service-settings"));
+        return (cluster, session, WebActions.For(session, "service", CounterTarget()).Single(a => a.Id == "service.edit"));
     }
 
     [Theory]
@@ -203,9 +202,9 @@ public sealed class WebLifecycleTests : IDisposable
     {
         var (cluster, session, action) = Settings();
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() => Run(session, action, new() { [key] = value }));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => Run(session, action, new() { [key] = value }));
 
-        Assert.Equal(400, ex.Status);
+        Assert.Equal(400, WebServer.StatusOf(ex.Kind));
         Assert.StartsWith(message, ex.Message);
         Assert.Empty(cluster.CallsTo("UpdateServiceAsync"));
         Assert.Empty(session.GetOperations());
@@ -220,7 +219,7 @@ public sealed class WebLifecycleTests : IDisposable
 
         Assert.Equal("Change Quorum loss wait to 300s and Default move cost to High on fabric:/shop/Counter", result.Message);
         Assert.Single(cluster.CallsTo("UpdateServiceAsync"));
-        Assert.Equal("done", session.GetOperations().Single().State);
+        Assert.Equal(OperationPhase.Done, session.GetOperations().Single().Phase);
     }
 
     [Fact]
@@ -229,8 +228,8 @@ public sealed class WebLifecycleTests : IDisposable
         var system = CounterTarget();
         system["applicationId"] = ClusterQueries.SystemApplicationId;
 
-        Assert.DoesNotContain(WebActions.For(Session(), "service", system), a => a.Id == "edit-service-settings");
-        Assert.DoesNotContain(WebActions.For(Session(readOnly: true), "service", CounterTarget()), a => a.Id == "edit-service-settings");
+        Assert.DoesNotContain(WebActions.For(Session(), "service", system), a => a.Id == "service.edit");
+        Assert.DoesNotContain(WebActions.For(Session(readOnly: true), "service", CounterTarget()), a => a.Id == "service.edit");
     }
 
     [Fact]
@@ -259,8 +258,8 @@ public sealed class WebLifecycleTests : IDisposable
     [InlineData("Failed", false)]
     public void The_plan_can_change_only_while_an_upgrade_goes_forward(string state, bool offered)
     {
-        Assert.Equal(offered, Api.UpgradeActions(Session(), Upgrade(state)).Any(a => a.Id == "change-upgrade-plan"));
-        Assert.Equal(offered, Api.UpgradeActions(Session(), Upgrade(state, kind: "cluster")).Any(a => a.Id == "change-upgrade-plan"));
+        Assert.Equal(offered, Api.UpgradeActions(Session(), Upgrade(state)).Any(a => a.Id == "upgrade.change-plan"));
+        Assert.Equal(offered, Api.UpgradeActions(Session(), Upgrade(state, kind: "cluster")).Any(a => a.Id == "upgrade.change-plan"));
         Assert.Empty(Api.UpgradeActions(Session(readOnly: true), Upgrade(state)));
     }
 
@@ -269,13 +268,14 @@ public sealed class WebLifecycleTests : IDisposable
     [InlineData("Monitored", "", "monitored-rollback")]
     [InlineData("UnmonitoredManual", "", "unmonitored-manual")]
     [InlineData("UnmonitoredAuto", "Rollback", "unmonitored-auto")]
-    public void The_current_plan_is_preselected(string mode, string onFailure, string plan)
+    public void The_current_plan_is_left_out_of_the_choices(string mode, string onFailure, string plan)
     {
-        var change = Api.UpgradeActions(Session(), Upgrade("RollingForwardInProgress", mode, onFailure)).Single(a => a.Id == "change-upgrade-plan");
+        var change = Api.UpgradeActions(Session(), Upgrade("RollingForwardInProgress", mode, onFailure)).Single(a => a.Id == "upgrade.change-plan");
 
         var input = Assert.Single(change.Inputs);
-        Assert.Equal(("plan", "choice", plan), (input.Name, input.Kind, input.Default));
-        Assert.Equal(UpgradePlan.All.Select(p => p.Id), input.Choices!.Select(c => c.Value));
+        var others = UpgradePlan.All.Select(p => p.Id).Where(p => p != plan).ToList();
+        Assert.Equal(("plan", "choice", others[0]), (input.Name, input.Kind, input.Default));
+        Assert.Equal(others, input.Choices!.Select(c => c.Value));
         Assert.Equal(plan, Dto.Upgrade(Upgrade("RollingForwardInProgress", mode, onFailure), []).Plan);
     }
 
@@ -283,11 +283,12 @@ public sealed class WebLifecycleTests : IDisposable
     public async Task Changing_to_the_plan_it_already_follows_is_refused()
     {
         var session = Session();
-        var change = Api.UpgradeActions(session, Upgrade("RollingForwardPending")).Single(a => a.Id == "change-upgrade-plan");
+        var change = Api.UpgradeActions(session, Upgrade("RollingForwardPending")).Single(a => a.Id == "upgrade.change-plan");
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() => Run(session, change, new() { ["plan"] = "monitored-manual" }));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => Run(session, change, new() { ["plan"] = "monitored-manual" }));
 
-        Assert.Equal("The upgrade of fabric:/shop already runs monitored, stop on failure.", ex.Message);
+        Assert.StartsWith("'Plan' must be one of: ", ex.Message);
+        Assert.DoesNotContain("Monitored, stop on failure", ex.Message);
     }
 
     [Fact]
@@ -295,7 +296,7 @@ public sealed class WebLifecycleTests : IDisposable
     {
         var cluster = new FakeCluster().OnCall("UpdateApplicationUpgradeAsync");
         var session = Session(cluster);
-        var change = Api.UpgradeActions(session, Upgrade("RollingForwardPending")).Single(a => a.Id == "change-upgrade-plan");
+        var change = Api.UpgradeActions(session, Upgrade("RollingForwardPending")).Single(a => a.Id == "upgrade.change-plan");
 
         var result = await Run(session, change, new() { ["plan"] = "unmonitored-auto" });
 
@@ -309,8 +310,24 @@ public sealed class WebLifecycleTests : IDisposable
         foreach (var kind in new[] { "application", "cluster" })
         {
             var ids = Api.UpgradeActions(Session(), Upgrade("RollingForwardPending", "UnmonitoredManual", "", kind)).Select(a => a.Id).ToList();
-            Assert.Equal(["upgrade.resume", "upgrade.rollback", "change-upgrade-plan"], ids);
+            Assert.Equal(["upgrade.resume", "upgrade.rollback", "upgrade.change-plan"], ids);
         }
+    }
+
+    [Fact]
+    public async Task Rolling_back_the_cluster_s_upgrade_needs_the_context_typed_an_application_s_a_yes()
+    {
+        var cluster = new FakeCluster().OnCall("RollbackClusterUpgradeAsync");
+        var session = Session(cluster);
+        ActionDto Rollback(string kind) => Api.UpgradeActions(session, Upgrade("RollingForwardPending", kind: kind)).Single(a => a.Id == "upgrade.rollback");
+
+        var refused = await Assert.ThrowsAsync<SfxException>(() => Run(session, Rollback("cluster")));
+        await Run(session, Rollback("cluster"), confirm: "test");
+
+        Assert.Equal(("destructive", "test"), (Rollback("cluster").Risk, Rollback("cluster").ConfirmText));
+        Assert.Equal(("confirm", null), (Rollback("application").Risk, Rollback("application").ConfirmText));
+        Assert.Equal("Type 'test' to confirm.", refused.Message);
+        Assert.Single(cluster.CallsTo("RollbackClusterUpgradeAsync"));
     }
 
     private static readonly NodeRow Node = new("_Node_1", "10.0.0.4", "FrontEnd", "Up", HealthState.Ok, "UD1", "fd:/1", false, "10.1", null);
@@ -422,14 +439,32 @@ public sealed class WebLifecycleTests : IDisposable
         var folders = store.Folders.ToDictionary(f => f.Name);
         Assert.True(folders["Store"].Reserved);
         Assert.Empty(folders["Store"].Actions);
-        Assert.Equal(["delete-store-content"], folders["Logs"].Actions.Select(a => a.Id));
+        Assert.Equal(["store.delete"], folders["Logs"].Actions.Select(a => a.Id));
         Assert.Equal("Logs", folders["Logs"].Actions[0].ConfirmText);
         Assert.Equal("destructive", folders["Logs"].Actions[0].Risk);
-        Assert.Equal(["delete-store-content", "provision-package"], folders["ShopType_2.0.0"].Actions.Select(a => a.Id));
+        Assert.Equal(["store.delete", "store.provision"], folders["ShopType_2.0.0"].Actions.Select(a => a.Id));
         Assert.Equal(new StorePackageDto("ShopType", null, false, null), folders["ShopType_2.0.0"].Package);
         Assert.Null(folders["Logs"].Package);
-        Assert.Equal(["delete-store-content"], store.Files.Single().Actions.Select(a => a.Id));
+        Assert.Equal(["store.delete"], store.Files.Single().Actions.Select(a => a.Id));
         Assert.Null(store.Files.Single().Version);
+    }
+
+    [Fact]
+    public void A_folder_not_looked_into_may_hold_a_package_so_it_can_be_provisioned_unless_it_is_the_clusters_own()
+    {
+        var nested = new ImageStoreListing(
+            "Apps",
+            [new ImageStoreFolder(@"Apps\ShopType_2.0.0", "ShopType_2.0.0", 4)],
+            [new ImageStoreFile(@"Apps
+otes.txt", "notes.txt", 12, "", null)]);
+        var reserved = new ImageStoreListing("Store", [new ImageStoreFolder(@"Store\ShopType", "ShopType", 4)], []);
+
+        var store = ApiImageStore.Listing(Session(), nested, "Native", null, packages: null);
+        Assert.Equal(["store.delete", "store.provision"], store.Folders.Single().Actions.Select(a => a.Id));
+        Assert.Equal(["store.delete"], store.Files.Single().Actions.Select(a => a.Id));
+        Assert.Empty(ApiImageStore.Listing(Session(), reserved, "Native", null, packages: null).Folders.Single().Actions);
+        var unread = ApiImageStore.Listing(Session(), Root, "Native", null, packages: null).Folders.Single(f => f.Name == "Logs");
+        Assert.Equal(["store.delete", "store.provision"], unread.Actions.Select(a => a.Id));
     }
 
     [Fact]
@@ -457,7 +492,7 @@ public sealed class WebLifecycleTests : IDisposable
         };
 
         var folder = ApiImageStore.Listing(Session(), Root, "Native", null, provisioned).Folders.Single(f => f.Name == "ShopType_2.0.0");
-        Assert.Equal(["delete-store-content"], folder.Actions.Select(a => a.Id));
+        Assert.Equal(["store.delete"], folder.Actions.Select(a => a.Id));
         Assert.Equal(new StorePackageDto("ShopType", "2.0.0", true, "Available"), folder.Package);
 
         var readOnly = ApiImageStore.Listing(Session(readOnly: true), Root, "Native", null, Packages);
@@ -497,8 +532,8 @@ public sealed class WebLifecycleTests : IDisposable
     [InlineData("a/<b>")]
     public void Upload_paths_outside_the_package_are_refused(string fileName)
     {
-        var ex = Assert.Throws<ActionException>(() => PackageUpload.RelativePath(fileName));
-        Assert.Equal(400, ex.Status);
+        var ex = Assert.Throws<SfxException>(() => PackageUpload.RelativePath(fileName));
+        Assert.Equal(400, WebServer.StatusOf(ex.Kind));
     }
 
     [Fact]
@@ -514,8 +549,8 @@ public sealed class WebLifecycleTests : IDisposable
     [Fact]
     public void Upload_progress_reads_as_files_and_bytes()
     {
-        Assert.Equal("12 of 40 files, 18 of 52 MB", PackageUpload.Progress(new UploadProgress(12, 40, 18L << 20, 52L << 20)));
-        Assert.Equal("0 of 2 files, 0 of 3.5 KB", PackageUpload.Progress(new UploadProgress(0, 2, 0, 3584)));
+        Assert.Equal("12 of 40 files, 18 of 52 MB", PackageUploads.Progress(new UploadProgress(12, 40, 18L << 20, 52L << 20)));
+        Assert.Equal("0 of 2 files, 0 of 3.5 KB", PackageUploads.Progress(new UploadProgress(0, 2, 0, 3584)));
     }
 
     private const string Manifest = """
@@ -574,13 +609,13 @@ public sealed class WebLifecycleTests : IDisposable
         Directory.CreateDirectory(files);
         var (saved, _) = await ReceiveAsync(files, ("files", "MyAppPkg/Code/app.dll", "x"));
 
-        var ex = Assert.Throws<ActionException>(() => ApiImageStore.Open(files, saved));
+        var ex = Assert.Throws<SfxException>(() => ApiImageStore.Open(files, saved));
 
-        Assert.Equal(400, ex.Status);
+        Assert.Equal(400, WebServer.StatusOf(ex.Kind));
         Assert.Equal("MyAppPkg has no ApplicationManifest.xml at its root, so it isn't an application package.", ex.Message);
         Assert.Equal(
             "Choose a package to upload: a package folder, or an .sfpkg or .zip file.",
-            Assert.Throws<ActionException>(() => ApiImageStore.Open(files, [])).Message);
+            Assert.Throws<SfxException>(() => ApiImageStore.Open(files, [])).Message);
     }
 
     [Fact]
@@ -589,9 +624,9 @@ public sealed class WebLifecycleTests : IDisposable
         var files = Path.Combine(_scratch, "files");
         Directory.CreateDirectory(files);
 
-        await Assert.ThrowsAsync<ActionException>(() => ReceiveAsync(files, ("files", "../escape.txt", "x")));
+        await Assert.ThrowsAsync<SfxException>(() => ReceiveAsync(files, ("files", "../escape.txt", "x")));
         Assert.False(File.Exists(Path.Combine(_scratch, "escape.txt")));
-        var twice = await Assert.ThrowsAsync<ActionException>(() => ReceiveAsync(files, ("files", "P/a.txt", "1"), ("files", "P/a.txt", "2")));
+        var twice = await Assert.ThrowsAsync<SfxException>(() => ReceiveAsync(files, ("files", "P/a.txt", "1"), ("files", "P/a.txt", "2")));
         Assert.Equal("'P/a.txt' is in the upload twice.", twice.Message);
     }
 
@@ -603,11 +638,11 @@ public sealed class WebLifecycleTests : IDisposable
         var bytes = await form.ReadAsByteArrayAsync();
         using var body = new MemoryStream(bytes, 0, bytes.Length / 2);
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() =>
+        var ex = await Assert.ThrowsAsync<SfxException>(() =>
             ApiImageStore.ReceiveAsync(new MultipartReader(boundary, body), Path.Combine(_scratch, "files"), default));
 
         Assert.StartsWith("Couldn't receive 'P/a.txt': ", ex.Message);
-        Assert.Equal(500, ex.Status);
+        Assert.Equal(500, WebServer.StatusOf(ex.Kind));
     }
 
     [Theory]
@@ -621,14 +656,14 @@ public sealed class WebLifecycleTests : IDisposable
     [InlineData("a/../b")]
     [InlineData("a//b")]
     public void Uploads_to_reserved_or_odd_store_paths_are_refused(string given) =>
-        Assert.Throws<ActionException>(() => ApiImageStore.StorePath(given, "x"));
+        Assert.Throws<SfxException>(() => ApiImageStore.StorePath(given, "x"));
 
     [Fact]
     public async Task Read_only_sessions_cannot_upload()
     {
-        var ex = await Assert.ThrowsAsync<ActionException>(() => ApiImageStore.UploadAsync(Session(readOnly: true), new DefaultHttpContext()));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => ApiImageStore.UploadAsync(Session(readOnly: true), new DefaultHttpContext()));
 
-        Assert.Equal(403, ex.Status);
+        Assert.Equal(403, WebServer.StatusOf(ex.Kind));
         Assert.Equal("This context is read-only.", ex.Message);
     }
 
@@ -638,22 +673,22 @@ public sealed class WebLifecycleTests : IDisposable
         var context = new DefaultHttpContext();
         context.Request.ContentType = "application/json";
 
-        var ex = await Assert.ThrowsAsync<ActionException>(() => ApiImageStore.UploadAsync(Session(), context));
-        Assert.Equal(415, ex.Status);
+        var ex = await Assert.ThrowsAsync<SfxException>(() => ApiImageStore.UploadAsync(Session(), context));
+        Assert.Equal(415, WebServer.StatusOf(ex.Kind));
     }
 
     [Fact]
     public void Operations_show_progress_while_it_can_be_counted()
     {
         var session = Session();
-        var id = session.Begin(ApiImageStore.UploadActionId, "Upload MyAppType 1.2.0", "Starting the upload.");
+        var operation = session.Begin(ImageStore.UploadActionId, "store:/MyAppType_1.2.0", "Upload MyAppType 1.2.0", "Starting the upload.");
 
-        session.Progress(id, "Uploading 1 of 2 files, 1 of 2 KB", 0.5);
-        Assert.Equal(("running", 0.5), (session.GetOperations().Single().State, session.GetOperations().Single().Progress));
+        session.Progress(operation, "Uploading 1 of 2 files, 1 of 2 KB", 0.5);
+        Assert.Equal((OperationPhase.Running, 0.5), (session.GetOperations().Single().Phase, session.GetOperations().Single().Progress));
 
-        session.Finish(id, "Upload MyAppType 1.2.0", SettleChecks.Done, "Uploaded to MyAppType_1.2.0.");
+        session.Finish(operation, OperationPhase.Done, "Uploaded to MyAppType_1.2.0.");
         var done = session.GetOperations().Single();
-        Assert.Equal(("done", null, "Uploaded to MyAppType_1.2.0."), (done.State, done.Progress, done.Detail));
+        Assert.Equal((OperationPhase.Done, null, "Uploaded to MyAppType_1.2.0."), (done.Phase, done.Progress, done.Detail));
         Assert.NotNull(done.Finished);
         Assert.Contains(session.ReadLog(10), e => e.Action == "Upload MyAppType 1.2.0" && e.Outcome == "done");
     }
@@ -663,30 +698,30 @@ public sealed class WebLifecycleTests : IDisposable
     {
         ApplicationTypeRow Row(string status, string details = "") => new("T", "1", status, new Dictionary<string, string>(), details);
 
-        Assert.Equal(SettleChecks.Running, SettleChecks.TypeProvisioned(null, "T", "1", TimeSpan.FromSeconds(5)).State);
-        Assert.Equal(SettleChecks.Failed, SettleChecks.TypeProvisioned(null, "T", "1", TimeSpan.FromMinutes(3)).State);
-        Assert.Equal((SettleChecks.Running, "Provisioning T 1."), SettleChecks.TypeProvisioned(Row("Provisioning"), "T", "1", TimeSpan.Zero));
-        Assert.Equal((SettleChecks.Done, "T 1 is available."), SettleChecks.TypeProvisioned(Row("Available"), "T", "1", TimeSpan.Zero));
+        Assert.Equal(OperationPhase.Running, Settle.TypeProvisioned(null, "T", "1", TimeSpan.FromSeconds(5)).Phase);
+        Assert.Equal(OperationPhase.Failed, Settle.TypeProvisioned(null, "T", "1", TimeSpan.FromMinutes(3)).Phase);
+        Assert.Equal((OperationPhase.Running, "Provisioning T 1."), Settle.TypeProvisioned(Row("Provisioning"), "T", "1", TimeSpan.Zero));
+        Assert.Equal((OperationPhase.Done, "T 1 is available."), Settle.TypeProvisioned(Row("Available"), "T", "1", TimeSpan.Zero));
         Assert.Equal(
-            (SettleChecks.Failed, "Provisioning failed: bad manifest."),
-            SettleChecks.TypeProvisioned(Row("Failed", "bad manifest"), "T", "1", TimeSpan.Zero));
+            (OperationPhase.Failed, "Provisioning failed: bad manifest."),
+            Settle.TypeProvisioned(Row("Failed", "bad manifest"), "T", "1", TimeSpan.Zero));
 
         var before = new HashSet<(string, string)> { ("T", "1") };
-        Assert.Equal(SettleChecks.Running, SettleChecks.NewTypeProvisioned(before, [Row("Available")], TimeSpan.FromSeconds(5)).State);
+        Assert.Equal(OperationPhase.Running, Settle.NewTypeProvisioned(before, [Row("Available")], TimeSpan.FromSeconds(5)).Phase);
         Assert.Equal(
-            (SettleChecks.Done, "U 2 is available."),
-            SettleChecks.NewTypeProvisioned(before, [Row("Available"), new("U", "2", "Available", new Dictionary<string, string>())], TimeSpan.Zero));
+            (OperationPhase.Done, "U 2 is available."),
+            Settle.NewTypeProvisioned(before, [Row("Available"), new("U", "2", "Available", new Dictionary<string, string>())], TimeSpan.Zero));
     }
 
     [Fact]
     public void New_entities_unprovisioning_and_plan_changes_settle()
     {
-        Assert.Equal((SettleChecks.Running, "Waiting for the service to appear."), SettleChecks.EntityStatus(null, "Active", "service"));
-        Assert.Equal((SettleChecks.Done, "Application is Ready."), SettleChecks.EntityStatus("Ready", "Ready", "application"));
-        Assert.Equal(SettleChecks.Done, SettleChecks.TypeUnprovisioned(null).State);
-        Assert.Equal(SettleChecks.Running, SettleChecks.TypeUnprovisioned(new("T", "1", "Unprovisioning", new Dictionary<string, string>())).State);
-        Assert.Equal(SettleChecks.Done, SettleChecks.PlanSwitched("unmonitored-auto", UpgradePlan.UnmonitoredAuto, true).State);
-        Assert.Equal(SettleChecks.Running, SettleChecks.PlanSwitched("monitored-manual", UpgradePlan.UnmonitoredAuto, true).State);
-        Assert.Equal(SettleChecks.Done, SettleChecks.PlanSwitched("monitored-manual", UpgradePlan.UnmonitoredAuto, false).State);
+        Assert.Equal((OperationPhase.Running, "Waiting for the service to appear."), Settle.EntityStatus(null, "Active", "service"));
+        Assert.Equal((OperationPhase.Done, "Application is Ready."), Settle.EntityStatus("Ready", "Ready", "application"));
+        Assert.Equal(OperationPhase.Done, Settle.TypeUnprovisioned(null).Phase);
+        Assert.Equal(OperationPhase.Running, Settle.TypeUnprovisioned(new("T", "1", "Unprovisioning", new Dictionary<string, string>())).Phase);
+        Assert.Equal(OperationPhase.Done, Settle.PlanSwitched("unmonitored-auto", UpgradePlan.UnmonitoredAuto, true).Phase);
+        Assert.Equal(OperationPhase.Running, Settle.PlanSwitched("monitored-manual", UpgradePlan.UnmonitoredAuto, true).Phase);
+        Assert.Equal(OperationPhase.Done, Settle.PlanSwitched("monitored-manual", UpgradePlan.UnmonitoredAuto, false).Phase);
     }
 }

@@ -13,7 +13,7 @@ public sealed partial class Views
 
     private EventQueries? _events;
 
-    private EventQueries EventQueries => _events ??= new EventQueries(queries);
+    private EventQueries EventQueries => _events ??= new EventQueries(session.Queries);
 
     /// <summary>Events of the last <paramref name="window"/>, newest first.</summary>
     public IResourceView Events(TimeSpan window) =>

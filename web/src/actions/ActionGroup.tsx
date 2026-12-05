@@ -9,8 +9,6 @@ import { ScaleEditor } from "./editors/ScaleEditor";
 import { ClusterUpgradeEditor } from "./editors/ClusterUpgradeEditor";
 import { ServiceSettingsEditor } from "./editors/ServiceSettingsEditor";
 
-// The server's ids for "edit settings": dotted like the others, or as first agreed.
-const settingsActions = new Set(["service.settings", "service.edit-settings", "edit-service-settings"]);
 import "./actions.css";
 
 /** What some editors need from the page they're opened on. */
@@ -45,6 +43,6 @@ function ActionView({ action, context, onClose }: { action: Action; context?: Ac
     if (action.id === "application.upgrade" && context?.application) return <ApplicationEditor action={action} app={context.application} onClose={onClose} />;
     if (action.id === "service.scale") return <ScaleEditor action={action} onClose={onClose} />;
     if (action.id === "cluster.upgrade") return <ClusterUpgradeEditor action={action} onClose={onClose} />;
-    if (settingsActions.has(action.id) && context?.service) return <ServiceSettingsEditor action={action} {...context.service} onClose={onClose} />;
+    if (action.id === "service.edit" && context?.service) return <ServiceSettingsEditor action={action} {...context.service} onClose={onClose} />;
     return <GenericEditor action={action} onClose={onClose} />;
 }

@@ -11,7 +11,7 @@ public sealed partial class Views
 {
     private RepairQueries? _repairs;
 
-    private RepairQueries RepairQueries => _repairs ??= new RepairQueries(queries);
+    private RepairQueries RepairQueries => _repairs ??= new RepairQueries(session.Queries);
 
     public IResourceView Repairs() =>
         new ResourceView<RepairTaskRow>("repair tasks", "repairs", RepairQueries.GetRepairTasksAsync, t => t.Id) { Empty = "no repair tasks" }

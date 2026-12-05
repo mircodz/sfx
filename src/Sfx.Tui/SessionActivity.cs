@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Cellar.Layout;
 using Cellar.Text;
 using Cellar.Theming;
@@ -8,91 +9,73 @@ using static Sfx.Tui.Styles;
 namespace Sfx.Tui;
 
 /// <summary>One change sfx made or is making, as the activity view shows it.</summary>
-/// <param name="Result">"running", "ok", "failed" or "canceled".</param>
+/// <param name="Result">"running", "ok", "failed", "canceled", or "unknown" when sfx stopped watching an earlier change.</param>
 /// <param name="Detail">Where a running change has got to, or why it failed.</param>
 /// <param name="Took">How long it ran; only known for this session's operations.</param>
 public sealed record ActivityRow(DateTimeOffset Time, string Context, string Action, string Result, string Detail, TimeSpan? Took, string User);
 
 /// <summary>
 /// The changes of this session, running ones included, as Cellar <see cref="Cellar.Widgets.Activity"/> tasks (the
-/// footer's strip shows them), with the context each was made in. Finished ones are also in the action log;
-/// <see cref="Rows"/> merges both, so each change shows once.
+/// footer's strip shows them), with the context each was made in. They're also in the action log; <see cref="Rows"/>
+/// merges both, so each change shows once.
 /// </summary>
 public sealed class SessionActivity(ActionLog log, TimeProvider? clock = null)
 {
-    private readonly object _lock = new();
-    private readonly Dictionary<long, (string Context, ActionLogEntry? Logged)> _tasks = [];
+    private static readonly TimeSpan LoggedWithin = TimeSpan.FromSeconds(1);
+
+    private readonly ConcurrentDictionary<long, string> _contexts = [];
 
     public Activity Tasks { get; } = new(clock) { KeepFinished = 100 };
 
     public ActivityTask Start(string context, string action)
     {
         var task = Tasks.Start(action);
-        lock (_lock)
-        {
-            _tasks[task.Id] = (context, null);
-        }
+        _contexts[task.Id] = context;
         return task;
     }
 
-    /// <summary>Notes the task's line in the action log, so <see cref="Rows"/> doesn't list it twice.</summary>
-    public void Logged(ActivityTask task, ActionLogEntry? entry)
-    {
-        lock (_lock)
-        {
-            if (_tasks.TryGetValue(task.Id, out var known))
-            {
-                _tasks[task.Id] = known with { Logged = entry };
-            }
-        }
-    }
-
-    /// <summary>This session's operations and the action log's earlier entries, newest first.</summary>
+    /// <summary>This session's operations and the action log's other entries, newest first.</summary>
     public IReadOnlyList<ActivityRow> Rows()
     {
         var now = Tasks.Clock.GetUtcNow();
-        var snapshot = Tasks.Snapshot();
-        List<ActivityRow> session = [];
-        HashSet<ActionLogEntry> logged = [];
-        lock (_lock)
-        {
-            foreach (var task in snapshot)
-            {
-                var (context, entry) = _tasks.GetValueOrDefault(task.Id, ("", null));
-                if (entry is not null)
-                {
-                    logged.Add(entry);
-                }
-                session.Add(new ActivityRow(
-                    task.Started.ToLocalTime(),
-                    context,
-                    task.Title,
-                    task.State switch
-                    {
-                        ActivityState.Running => "running",
-                        ActivityState.Succeeded => "ok",
-                        ActivityState.Failed => "failed",
-                        _ => "canceled",
-                    },
-                    task.Message ?? "",
-                    task.Elapsed(now),
-                    Environment.UserName));
-            }
-        }
-
+        var session = Tasks.Snapshot().Select(task => Row(task, now)).ToList();
         var earlier = log.ReadLast()
-            .Where(entry => !logged.Contains(entry))
+            .Where(entry => !session.Any(row => Logged(row, entry)))
             .Select(entry => new ActivityRow(
                 entry.Time,
                 entry.Context,
                 entry.Action,
-                entry.Succeeded ? "ok" : "failed",
-                entry.Succeeded ? "" : entry.Outcome.StartsWith("failed: ", StringComparison.Ordinal) ? entry.Outcome[8..] : entry.Outcome,
+                entry.Result,
+                entry.Result == "ok" ? "" : entry.Outcome.StartsWith("failed: ", StringComparison.Ordinal) ? entry.Outcome[8..] : entry.Outcome,
                 null,
                 entry.User));
-
         return session.Concat(earlier).OrderByDescending(row => row.Time).ToList();
     }
+
+    /// <summary>Whether the log entry is the row's own: written by this front end, for the same change, while the row's task ran.</summary>
+    private bool Logged(ActivityRow row, ActionLogEntry entry) =>
+        row.Context == entry.Context
+        && row.Action == entry.Action
+        && row.User == entry.User
+        && log.Via == entry.Via
+        && entry.Time >= row.Time - LoggedWithin
+        && entry.Time <= row.Time + row.Took + LoggedWithin;
+
+    private ActivityRow Row(ActivitySnapshot task, DateTimeOffset now) =>
+        new(
+            task.Started.ToLocalTime(),
+            _contexts.GetValueOrDefault(task.Id, ""),
+            task.Title,
+            task.State switch
+            {
+                ActivityState.Running => "running",
+                ActivityState.Succeeded => "ok",
+                ActivityState.Failed => "failed",
+                _ => "canceled",
+            },
+            task.Message ?? "",
+            task.Elapsed(now),
+            Environment.UserName);
 }
 
 public sealed partial class Views
@@ -126,7 +109,7 @@ public sealed partial class Views
     {
         "ok" => Colored("ok", Theme.Current.Success),
         "running" => Colored("running", Theme.Current.Warning),
-        "canceled" => Muted("canceled"),
+        "canceled" or "unknown" => Muted(result),
         _ => Colored(result, Theme.Current.Error),
     };
 }

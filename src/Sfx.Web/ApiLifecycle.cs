@@ -1,5 +1,6 @@
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
+using Sfx.Core.Actions;
 
 namespace Sfx.Web;
 
@@ -7,7 +8,7 @@ namespace Sfx.Web;
 /// <param name="Status">Provisioning, Available, Unprovisioning or Failed.</param>
 /// <param name="StatusDetails">Why provisioning failed, when it did; null otherwise.</param>
 /// <param name="Applications">Names (fabric:/…) of the applications on this version.</param>
-/// <param name="Actions">create-application and unprovision-type, where they apply.</param>
+/// <param name="Actions">type.create-application and type.unprovision, where they apply.</param>
 public sealed record ApplicationTypeDto(
     string Name,
     string Version,
@@ -24,25 +25,14 @@ public sealed record ServiceTypeDto(string Name, bool Stateful, string Manifest,
 /// <param name="Value">Its value now; empty when the cluster's default applies.</param>
 public sealed record ServiceSettingDto(string Key, string Title, string Kind, string Value, IReadOnlyList<string>? Choices, int? Min, int? Max);
 
-/// <param name="Action">edit-service-settings, taking the changed settings by key; null when it isn't offered (read-only, or a system service).</param>
+/// <param name="Action">service.edit, taking the changed settings by key; null when it isn't offered (read-only, or a system service).</param>
 public sealed record ServiceSettingsDto(bool Stateful, IReadOnlyList<ServiceSettingDto> Settings, ActionDto? Action);
 
 internal static class ApiLifecycle
 {
     public static void Map(RouteGroupBuilder api)
     {
-        api.MapGet("/types", async (UiSession s, CancellationToken ct) =>
-        {
-            var types = s.Queries.GetApplicationTypesAsync(ct);
-            var apps = (await s.Queries.GetApplicationsAsync(ct))
-                .Where(a => a.Id != ClusterQueries.SystemApplicationId)
-                .ToLookup(a => (a.TypeName, a.TypeVersion), a => a.Name);
-            return (await types)
-                .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(t => t.Version, VersionComparer.Instance)
-                .Select(t => Type(s, t, apps[(t.Name, t.Version)].Order(StringComparer.OrdinalIgnoreCase).ToList()))
-                .ToList();
-        });
+        api.MapGet("/types", (UiSession s, CancellationToken ct) => ApiReads.TypesAsync(s, ct));
 
         api.MapGet("/types/{name}/{version}/services", async (UiSession s, string name, string version, CancellationToken ct) =>
             (await s.Queries.GetServiceTypesAsync(name, version, ct))
@@ -54,24 +44,13 @@ internal static class ApiLifecycle
             // Asked first so an unknown id is a 404 that says so.
             var service = Api.Service(await s.Inspector.GetServiceAsync(appId, serviceId, ct));
             var description = await s.Inspector.GetServiceDescriptionAsync(serviceId, ct);
-            var action = WebActions.For(s, "service", Api.ServiceTarget(service, appId, description)).FirstOrDefault(a => a.Id == "edit-service-settings");
+            var action = WebActions.For(s, "service", Api.ServiceTarget(service, appId, description)).FirstOrDefault(a => a.Id == "service.edit");
             return new ServiceSettingsDto(description is StatefulServiceDescription, ServiceSettings.Read(description).Select(Setting).ToList(), action);
         });
     }
 
     internal static ApplicationTypeDto Type(UiSession s, ApplicationTypeRow t, IReadOnlyList<string> applications)
     {
-        var target = new Dictionary<string, string>
-        {
-            ["typeName"] = t.Name,
-            ["version"] = t.Version,
-            ["status"] = t.Status,
-            ["inUse"] = applications.Count > 0 ? "true" : "false",
-        };
-        foreach (var (name, value) in t.DefaultParameters)
-        {
-            target[LifecycleActions.DefaultPrefix + name] = value;
-        }
         return new ApplicationTypeDto(
             t.Name,
             t.Version,
@@ -79,7 +58,7 @@ internal static class ApiLifecycle
             t.StatusDetails is { Length: > 0 } details ? details : null,
             t.DefaultParameters,
             applications,
-            WebActions.For(s, "type", target));
+            WebActions.For(s, "type", Targets.Type(t, applications.Count > 0)));
     }
 
     internal static ServiceSettingDto Setting(ServiceSetting s) =>

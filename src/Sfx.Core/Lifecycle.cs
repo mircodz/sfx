@@ -14,9 +14,6 @@ public sealed record NewService(string Name, string TypeName, bool Stateful, int
     public int MinReplicas => Math.Max(1, Count - 1);
 }
 
-/// <summary>An application package uploaded and provisioned: the type and version it registered, and where it is in the image store.</summary>
-public sealed record ApplicationPackage(string TypeName, string TypeVersion, string StorePath);
-
 /// <summary>
 /// An application upgrade or parameter change: to <paramref name="TargetVersion"/> (its current version to change only
 /// parameters), with today's parameters kept where the target still defines them.
@@ -30,6 +27,9 @@ public sealed record ApplicationUpgradeRequest(
     IReadOnlyDictionary<string, string>? Set = null,
     IReadOnlyCollection<string>? Reset = null,
     UpgradePolicy? Policy = null);
+
+/// <summary>What a checked application upgrade sends: the application's name, its parameters, and the target version's manifest.</summary>
+public sealed record CheckedUpgrade(string Name, IReadOnlyDictionary<string, string> Parameters, string TargetManifest);
 
 /// <summary>The parameters an application upgrade sends, and today's ones it drops because the target version doesn't define them.</summary>
 public sealed record UpgradeParameters(IReadOnlyDictionary<string, string> Parameters, IReadOnlyList<string> Dropped);
@@ -54,42 +54,24 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
     {
         var path = ImageStore.Normalize(imageStorePath);
         return path.Length == 0
-            ? throw new RefusedException("Give the image store path of the application package to provision.")
+            ? throw SfxException.Invalid("Give the image store path of the application package to provision.")
             : client.ApplicationTypes.ProvisionApplicationTypeAsync(
                 new ProvisionApplicationTypeDescription(path, async: true),
                 cancellationToken: cancellationToken);
     }
 
-    /// <summary>
-    /// Uploads a package from this machine, a folder or an .sfpkg/.zip file with ApplicationManifest.xml at its root, to
-    /// the image store, and provisions it. Refuses a type version that's already provisioned.
-    /// </summary>
-    /// <param name="storePath">Where to put it in the image store; "{type}_{version}" when null.</param>
-    /// <param name="progress">Told how far the upload is, after each file and each chunk of a large one.</param>
-    public async Task<ApplicationPackage> UploadAndProvisionAsync(
-        string localPath,
-        string? storePath,
-        IProgress<UploadProgress>? progress,
-        CancellationToken cancellationToken)
-    {
-        using var package = LocalPackage.Open(localPath);
-        var existing = await _inspector.GetApplicationTypeVersionsAsync(package.TypeName, cancellationToken);
-        if (existing.FirstOrDefault(t => t.Version == package.TypeVersion) is { } type)
-        {
-            throw new RefusedException(
-                $"{package.TypeName} {package.TypeVersion} is already {(type.Status == ApplicationTypeStatus.Provisioning ? "being provisioned" : "provisioned")}. " +
-                "Unprovision it first, or give the package a new version.",
-                conflict: true);
-        }
-
-        var target = string.IsNullOrWhiteSpace(storePath) ? package.StorePath : ImageStore.Normalize(storePath);
-        await new ImageStore(client).UploadFolderAsync(package.Folder, target, progress, cancellationToken);
-        await ProvisionAsync(target, cancellationToken);
-        return new ApplicationPackage(package.TypeName, package.TypeVersion, target);
-    }
-
     /// <summary>Removes a provisioned type version. Refuses while applications still use it, naming them.</summary>
     public async Task UnprovisionAsync(string typeName, string typeVersion, CancellationToken cancellationToken)
+    {
+        await CheckUnprovisionAsync(typeName, typeVersion, cancellationToken);
+        await client.ApplicationTypes.UnprovisionApplicationTypeAsync(
+            typeName,
+            new UnprovisionApplicationTypeDescriptionInfo(typeVersion, async: true),
+            cancellationToken: cancellationToken);
+    }
+
+    /// <summary>Refuses what <see cref="UnprovisionAsync"/> would, changing nothing: a version applications still use.</summary>
+    public async Task CheckUnprovisionAsync(string typeName, string typeVersion, CancellationToken cancellationToken)
     {
         var users = (await _queries.GetApplicationsAsync(cancellationToken))
             .Where(a => a.TypeName == typeName && a.TypeVersion == typeVersion)
@@ -97,14 +79,9 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
             .ToList();
         if (users.Count > 0)
         {
-            throw new RefusedException(
-                $"{typeName} {typeVersion} is still used by {string.Join(", ", users)}. Upgrade or delete {(users.Count == 1 ? "it" : "them")} first.",
-                conflict: true);
+            throw SfxException.Conflict(
+                $"{typeName} {typeVersion} is still used by {string.Join(", ", users)}. Upgrade or delete {(users.Count == 1 ? "it" : "them")} first.");
         }
-        await client.ApplicationTypes.UnprovisionApplicationTypeAsync(
-            typeName,
-            new UnprovisionApplicationTypeDescriptionInfo(typeVersion, async: true),
-            cancellationToken: cancellationToken);
     }
 
     /// <summary>
@@ -119,19 +96,25 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         IReadOnlyDictionary<string, string> parameters,
         CancellationToken cancellationToken)
     {
-        var applicationName = FullName(name);
-        if (applicationName.Length <= "fabric:/".Length)
-        {
-            throw new RefusedException("Give the application a name.");
-        }
-        var defaults = await DefaultsAsync(typeName, typeVersion, cancellationToken);
-        if (parameters.Keys.FirstOrDefault(k => !defaults.ContainsKey(k)) is { } unknown)
-        {
-            throw new RefusedException($"{typeName} {typeVersion} has no parameter '{unknown}'.");
-        }
+        var applicationName = ApplicationName(name);
+        await CheckParametersAsync(typeName, typeVersion, parameters, cancellationToken);
         await client.Applications.CreateApplicationAsync(
             new ApplicationDescription(new ApplicationName(applicationName), typeName, typeVersion, parameters),
             cancellationToken: cancellationToken);
+    }
+
+    /// <summary>Refuses a type version that isn't provisioned, or a parameter it doesn't define.</summary>
+    public async Task CheckParametersAsync(
+        string typeName,
+        string typeVersion,
+        IReadOnlyDictionary<string, string> parameters,
+        CancellationToken cancellationToken)
+    {
+        var defaults = await DefaultsAsync(typeName, typeVersion, cancellationToken);
+        if (parameters.Keys.FirstOrDefault(k => !defaults.ContainsKey(k)) is { } unknown)
+        {
+            throw SfxException.Invalid($"{typeName} {typeVersion} has no parameter '{unknown}'.");
+        }
     }
 
     /// <summary>The parameters the application sets; the others take its version's defaults.</summary>
@@ -153,13 +136,39 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
     /// </summary>
     public async Task UpgradeAsync(string applicationId, ApplicationUpgradeRequest request, CancellationToken cancellationToken)
     {
+        var upgrade = await CheckUpgradeAsync(applicationId, request, cancellationToken);
+        try
+        {
+            await _operations.UpgradeApplicationAsync(
+                applicationId,
+                upgrade.Name,
+                request.TargetVersion,
+                upgrade.Parameters,
+                request.Plan.Mode,
+                request.Plan.OnFailure,
+                request.Policy,
+                upgrade.TargetManifest,
+                cancellationToken);
+        }
+        catch (Exception ex) when (DefaultServices.IsRefusal(ex))
+        {
+            throw SfxException.Conflict(
+                $"The cluster refused: version {request.TargetVersion} changes a default service, and this cluster doesn't let upgrades " +
+                "change default services (ClusterManager/EnableDefaultServicesUpgrade is off, see aka.ms/upgrade-defaultservices).",
+                ex);
+        }
+    }
+
+    /// <summary>Refuses what <see cref="UpgradeAsync"/> would, changing nothing; returns what the upgrade sends.</summary>
+    public async Task<CheckedUpgrade> CheckUpgradeAsync(string applicationId, ApplicationUpgradeRequest request, CancellationToken cancellationToken)
+    {
         request.Policy?.Require(request.Plan.Monitored, cluster: false);
         var version = request.TargetVersion;
         var current = await _inspector.GetApplicationAsync(applicationId, cancellationToken);
         var name = current.Name?.ToString() ?? ClusterInspector.NameOf(applicationId);
         var versions = await _inspector.GetApplicationTypeVersionsAsync(current.TypeName, cancellationToken);
         var target = versions.FirstOrDefault(v => v.Version == version)
-            ?? throw new RefusedException($"Version {version} of {current.TypeName} isn't provisioned.");
+            ?? throw SfxException.Invalid($"Version {version} of {current.TypeName} isn't provisioned.");
 
         var today = current.Parameters ?? new Dictionary<string, string>();
         var targetDefaults = target.DefaultParameterList ?? new Dictionary<string, string>();
@@ -182,44 +191,21 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         {
             if (use.Partitioning)
             {
-                throw new RefusedException(
+                throw SfxException.Conflict(
                     $"{use.Parameter} sets how {use.Service} is partitioned ({use.Setting}), which can't change once the service exists. " +
-                    "Repartitioning means creating the service again.",
-                    conflict: true);
+                    "Repartitioning means creating the service again.");
             }
             if (!(enabled ??= await DefaultServicesUpgradeEnabledAsync(cancellationToken)))
             {
-                throw new RefusedException(
+                throw SfxException.Conflict(
                     $"{use.Parameter} sets the {use.Setting} of the default service {use.Service}, and this cluster doesn't let " +
                     "upgrades change default services (ClusterManager/EnableDefaultServicesUpgrade is off). " +
                     (use.Setting is "InstanceCount" or "TargetReplicaSetSize" or "MinReplicaSetSize"
                         ? $"Scale {use.Service} instead."
-                        : "Turn that setting on, or change the service directly."),
-                    conflict: true);
+                        : "Turn that setting on, or change the service directly."));
             }
         }
-
-        try
-        {
-            await _operations.UpgradeApplicationAsync(
-                applicationId,
-                name,
-                version,
-                parameters,
-                request.Plan.Mode,
-                request.Plan.OnFailure,
-                request.Policy,
-                targetManifest,
-                cancellationToken);
-        }
-        catch (Exception ex) when (DefaultServices.IsRefusal(ex))
-        {
-            throw new RefusedException(
-                $"The cluster refused: version {version} changes a default service, and this cluster doesn't let upgrades " +
-                "change default services (ClusterManager/EnableDefaultServicesUpgrade is off, see aka.ms/upgrade-defaultservices).",
-                conflict: true,
-                ex);
-        }
+        return new CheckedUpgrade(name, parameters, targetManifest);
     }
 
     /// <summary>
@@ -234,20 +220,22 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
         IReadOnlyCollection<string> reset,
         string version)
     {
+        string Known(string name) => targetDefaults.ContainsKey(name) ? name : throw SfxException.Invalid($"Version {version} has no parameter '{name}'.");
+
         // A parameter the target dropped would make the cluster refuse, so it goes.
         var parameters = current.Where(kv => targetDefaults.ContainsKey(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
-        var dropped = current.Keys.Where(k => !targetDefaults.ContainsKey(k)).ToList();
+        var dropped = Dropped(current, targetDefaults);
         foreach (var (name, value) in set)
         {
-            parameters[targetDefaults.ContainsKey(name) ? name : throw new RefusedException($"Version {version} has no parameter '{name}'.")] = value;
+            parameters[Known(name)] = value;
         }
         foreach (var name in reset)
         {
             if (set.ContainsKey(name))
             {
-                throw new RefusedException($"'{name}' can't be both set and reset to its default.");
+                throw SfxException.Invalid($"'{name}' can't be both set and reset to its default.");
             }
-            parameters.Remove(name);
+            parameters.Remove(Known(name));
         }
         return new UpgradeParameters(parameters, dropped);
     }
@@ -261,7 +249,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
             var equals = entry.IndexOf('=');
             if (equals <= 0)
             {
-                throw new RefusedException($"'{entry}' isn't name=value.");
+                throw SfxException.Invalid($"'{entry}' isn't name=value.");
             }
             parameters[entry[..equals].Trim()] = entry[(equals + 1)..].Trim();
         }
@@ -284,7 +272,7 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
     public async Task<string> ResumeNextUpgradeDomainAsync(string applicationId, CancellationToken cancellationToken)
     {
         var domain = await GetNextUpgradeDomainAsync(applicationId, cancellationToken)
-            ?? throw new RefusedException($"The upgrade of {ClusterInspector.NameOf(applicationId)} isn't waiting to start an upgrade domain.", conflict: true);
+            ?? throw SfxException.Conflict($"The upgrade of {ClusterInspector.NameOf(applicationId)} isn't waiting to start an upgrade domain.");
         await ResumeUpgradeAsync(applicationId, domain, cancellationToken);
         return domain;
     }
@@ -299,17 +287,20 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
     /// </summary>
     public async Task CreateServiceAsync(string applicationId, NewService service, CancellationToken cancellationToken)
     {
+        var applicationName = await CheckServiceAsync(applicationId, service, cancellationToken);
+        await client.Services.CreateServiceAsync(applicationId, Description(applicationName, service), cancellationToken: cancellationToken);
+    }
+
+    /// <summary>Refuses what <see cref="CreateServiceAsync"/> would, changing nothing; returns the application's name.</summary>
+    public async Task<string> CheckServiceAsync(string applicationId, NewService service, CancellationToken cancellationToken)
+    {
         Check(service);
         var application = await _inspector.GetApplicationAsync(applicationId, cancellationToken);
-        var applicationName = application.Name?.ToString() ?? ClusterInspector.NameOf(applicationId);
         var types = await _queries.GetServiceTypesAsync(application.TypeName, application.TypeVersion, cancellationToken);
         var type = types.FirstOrDefault(t => t.Name == service.TypeName)
-            ?? throw new RefusedException($"{application.TypeName} {application.TypeVersion} has no service type {service.TypeName}.");
-        if (type.Stateful != service.Stateful)
-        {
-            throw new RefusedException($"{type.Name} is a {(type.Stateful ? "stateful" : "stateless")} service type.");
-        }
-        await client.Services.CreateServiceAsync(applicationId, Description(applicationName, service), cancellationToken: cancellationToken);
+            ?? throw SfxException.Invalid($"{application.TypeName} {application.TypeVersion} has no service type {service.TypeName}.");
+        CheckKind(type.Stateful, service);
+        return application.Name?.ToString() ?? ClusterInspector.NameOf(applicationId);
     }
 
     /// <summary>The description the cluster gets for a new service; relative names are put under the application.</summary>
@@ -341,44 +332,74 @@ public sealed class ApplicationLifecycle(IServiceFabricClient client, Func<Cance
                 applicationName: new ApplicationName(applicationName));
     }
 
-    private static void Check(NewService service)
+    /// <summary>"fabric:/name" for what was typed, with or without "fabric:/"; refuses no name at all.</summary>
+    public static string ApplicationName(string name)
+    {
+        var trimmed = name.Trim();
+        var full = trimmed.StartsWith("fabric:/", StringComparison.Ordinal) ? trimmed.TrimEnd('/') : "fabric:/" + trimmed.Trim('/');
+        return full.Length > "fabric:/".Length ? full : throw SfxException.Invalid("Give the application a name.");
+    }
+
+    /// <summary>Refuses, before asking the cluster, a new service without a name or type, or with counts that can't work.</summary>
+    public static void Check(NewService service)
     {
         if (string.IsNullOrWhiteSpace(service.Name) || service.Name.Trim() == "fabric:/")
         {
-            throw new RefusedException("Give the service a name.");
+            throw SfxException.Invalid("Give the service a name.");
         }
         if (string.IsNullOrWhiteSpace(service.TypeName))
         {
-            throw new RefusedException("Choose a service type.");
+            throw SfxException.Invalid("Choose a service type.");
         }
-        if (service.Stateful ? service.Count < 1 : service.Count is 0 or < -1)
-        {
-            throw new RefusedException(service.Stateful
-                ? "A stateful service needs at least 1 replica."
-                : "A stateless service needs at least 1 instance, or -1 for one on every node.");
-        }
+        CheckCount(service.Stateful, service.Count);
         if (service.Partitions < 1)
         {
-            throw new RefusedException("A service needs at least 1 partition.");
+            throw SfxException.Invalid("A service needs at least 1 partition.");
         }
     }
 
-    private async Task<IReadOnlyDictionary<string, string>> DefaultsAsync(string typeName, string typeVersion, CancellationToken cancellationToken)
+    /// <summary>Today's parameters a version doesn't declare, which an upgrade to it drops.</summary>
+    public static IReadOnlyList<string> Dropped(IReadOnlyDictionary<string, string> current, IReadOnlyDictionary<string, string> targetDefaults) =>
+        current.Keys.Where(k => !targetDefaults.ContainsKey(k)).Order(StringComparer.Ordinal).ToList();
+
+    /// <summary>The parameters of an application an upgrade to <paramref name="version"/> drops.</summary>
+    public async Task<IReadOnlyList<string>> DroppedAsync(string applicationId, string version, CancellationToken cancellationToken)
+    {
+        var application = await _inspector.GetApplicationAsync(applicationId, cancellationToken);
+        return Dropped(application.Parameters ?? new Dictionary<string, string>(), await DefaultsAsync(application.TypeName, version, cancellationToken));
+    }
+
+    /// <summary>The parameters a provisioned version declares, with their defaults.</summary>
+    public async Task<IReadOnlyDictionary<string, string>> DefaultsAsync(string typeName, string typeVersion, CancellationToken cancellationToken)
     {
         var versions = await _inspector.GetApplicationTypeVersionsAsync(typeName, cancellationToken);
         var type = versions.FirstOrDefault(v => v.Version == typeVersion)
-            ?? throw new RefusedException($"Version {typeVersion} of {typeName} isn't provisioned.");
+            ?? throw SfxException.Invalid($"Version {typeVersion} of {typeName} isn't provisioned.");
         return type.DefaultParameterList ?? new Dictionary<string, string>();
+    }
+
+    /// <summary>Refuses a stateful service of a stateless type, and the other way round.</summary>
+    public static void CheckKind(bool typeStateful, NewService service)
+    {
+        if (typeStateful != service.Stateful)
+        {
+            throw SfxException.Invalid($"{service.TypeName} is a {(typeStateful ? "stateful" : "stateless")} service type.");
+        }
+    }
+
+    /// <summary>Refuses a replica count below 1, or an instance count below 1 other than -1 (one on every node).</summary>
+    public static void CheckCount(bool stateful, int count)
+    {
+        if (stateful ? count < 1 : count is 0 or < -1)
+        {
+            throw SfxException.Invalid(stateful
+                ? "A stateful service needs at least 1 replica."
+                : "A stateless service needs at least 1 instance, or -1 for one on every node.");
+        }
     }
 
     private async Task<bool> DefaultServicesUpgradeEnabledAsync(CancellationToken cancellationToken) =>
         defaultServicesUpgradeEnabled is { } read
             ? await read(cancellationToken)
             : DefaultServices.UpgradeEnabled(await _inspector.GetClusterManifestAsync(cancellationToken));
-
-    private static string FullName(string name)
-    {
-        var trimmed = name.Trim();
-        return trimmed.StartsWith("fabric:/", StringComparison.Ordinal) ? trimmed.TrimEnd('/') : "fabric:/" + trimmed.Trim('/');
-    }
 }

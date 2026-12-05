@@ -22,6 +22,13 @@ public interface IResourceView
     /// <summary>Called when the page needs fresh data outside the refresh cycle, e.g. a tab was switched to.</summary>
     Action? Reload { get; set; }
 
+    /// <summary>Called to say why something asked of the page can't be done.</summary>
+    Action<string>? Warn
+    {
+        get => null;
+        set { }
+    }
+
     /// <summary>What <c>y</c> copies: the selected row's name, or the text being read.</summary>
     string? CopyText { get; }
 
@@ -66,7 +73,6 @@ public sealed class ResourceView<T> : IResourceView
     private readonly List<AppAction> _actions = [];
     private readonly List<EntityAction<T>> _rowActions = [];
     private IReadOnlyList<AppAction>? _all;
-    private IActionHost? _host;
     private Func<T, IResourceView>? _describe;
     private string _filter = "";
     private string? _select;
@@ -109,6 +115,8 @@ public sealed class ResourceView<T> : IResourceView
     public Action<IResourceView>? Navigate { get; set; }
 
     public Action? Reload { get; set; }
+
+    public Action<string>? Warn { get; set; }
 
     public string? CopyText => Selected is { } row && Table.Columns.Count > 0 ? Table.Columns[0].Render(row).PlainText : null;
 
@@ -166,10 +174,9 @@ public sealed class ResourceView<T> : IResourceView
     }
 
     /// <summary>Actions on the selected row (or the marked ones); those that don't apply to it are left out.</summary>
-    public ResourceView<T> Acting(IEnumerable<EntityAction<T>> actions, IActionHost host)
+    public ResourceView<T> Acting(IEnumerable<EntityAction<T>> actions)
     {
         _rowActions.AddRange(actions);
-        _host = host;
         _all = null;
         Table.Markable = _rowActions.Count > 0;
         return this;
@@ -259,10 +266,9 @@ public sealed class ResourceView<T> : IResourceView
         new(action.Id, action.Title, () => RunRow(action))
         {
             Group = RowGroup,
-            Keys = action.Keys ?? [],
-            Commands = action.Commands ?? [],
-            When = () => (_host?.Allows(action.Risk, action.Power) ?? true)
-                && (Table.Marked.Count > 0 ? Table.Marked.Any(action.Applies) : Selected is { } row && action.Applies(row)),
+            Keys = action.Keys,
+            Commands = action.Commands,
+            When = () => Table.Marked.Count > 0 ? Table.Marked.Any(action.Applies) : Selected is { } row && action.Applies(row),
         };
 
     private void RunRow(EntityAction<T> action)
@@ -276,12 +282,16 @@ public sealed class ResourceView<T> : IResourceView
             }
             return;
         }
+        if (action.RunAll is null)
+        {
+            Warn?.Invoke("that action works on one row at a time; esc clears the marks");
+            return;
+        }
 
         var rows = marked.Where(action.Applies).ToList();
         var skipped = marked.Count - rows.Count;
-        _host?.Batch(
-            $"{action.Title}: {rows.Count} marked {(rows.Count == 1 ? "row" : "rows")}",
-            () => rows.ForEach(action.Run),
+        action.RunAll(
+            rows,
             skipped > 0 ? $"{skipped} marked {(skipped == 1 ? "row is" : "rows are")} left out: it doesn't apply to {(skipped == 1 ? "it" : "them")}." : null,
             Table.ClearMarks);
     }

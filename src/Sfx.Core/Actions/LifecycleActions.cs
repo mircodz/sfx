@@ -1,18 +1,15 @@
 using Microsoft.ServiceFabric.Common;
-using Sfx.Core;
 
-namespace Sfx.Web;
+namespace Sfx.Core.Actions;
 
 /// <summary>
-/// The <see cref="WebActions"/> for application types, new applications and services, service settings, upgrade plans
-/// and the image store.
+/// The <see cref="Catalogue"/>'s actions for application types, new applications and services, service settings, upgrade
+/// plans and the image store.
 /// </summary>
-internal static class LifecycleActions
+public static class LifecycleActions
 {
     public const string DefaultPrefix = "default:";
     public const string ParameterPrefix = "param:";
-
-    private static readonly ActionChoice[] Plans = UpgradePlan.All.Select(p => new ActionChoice(p.Id, p.Title, p.Hint)).ToArray();
 
     private static readonly ActionChoice[] ServiceKinds =
     [
@@ -27,34 +24,47 @@ internal static class LifecycleActions
         // Application types: target typeName, version, status, inUse ("true"/"false"), and "default:{name}" per parameter.
 
         new(
-            "create-application",
+            "type.create-application",
             "type",
             "Create application",
             Risk.Confirm,
-            (t, i) => $"Create {ApplicationName(i["name"])} ({t["typeName"]} {t["version"]})"
+            (t, i) => $"Create {ApplicationLifecycle.ApplicationName(i["name"])} ({t["typeName"]} {t["version"]})"
                 + (Parameters(t, i) is { Count: > 0 } set ? $", setting {string.Join(", ", set.Keys)}" : ""),
             (s, t, i, ct) => s.Lifecycle.CreateApplicationAsync(i["name"], t["typeName"], t["version"], Parameters(t, i), ct),
             "Its default services are created with it.",
             Applies: t => t["status"] == nameof(ApplicationTypeStatus.Available),
             Inputs: t =>
             [
-                new("name", "Name", "text", Default: "fabric:/"),
+                new("name", "Name", "text", Default: "fabric:/", Required: true),
                 .. Defaults(t).Select(kv => new ActionInputDto(ParameterPrefix + kv.Key, kv.Key, "text", Default: kv.Value)),
             ],
-            Form: true),
+            Form: true,
+            Check: (s, t, i, ct) => s.Lifecycle.CheckParametersAsync(t["typeName"], t["version"], Parameters(t, i), ct),
+            Follow: (s, _, i, _) => async ct =>
+            {
+                var id = ClusterInspector.IdOf(ApplicationLifecycle.ApplicationName(i["name"]));
+                return Settle.EntityStatus((await s.Queries.GetApplicationAsync(id, ct))?.Status, nameof(ApplicationStatus.Ready), "application");
+            }),
 
-        new("unprovision-type", "type", "Unprovision", Risk.Destructive,
+        new(
+            "type.unprovision",
+            "type",
+            "Unprovision",
+            Risk.Destructive,
             (t, _) => $"Unprovision {t["typeName"]} {t["version"]}",
             (s, t, _, ct) => s.Lifecycle.UnprovisionAsync(t["typeName"], t["version"], ct),
             "No application can be created from or upgraded to this version until it's provisioned again.",
             // While applications use it the cluster refuses, so it isn't offered; the row lists them.
             Applies: t => t["inUse"] == "false" && t["status"] is nameof(ApplicationTypeStatus.Available) or nameof(ApplicationTypeStatus.Failed),
-            ConfirmText: t => t["version"]),
+            ConfirmText: t => t["version"],
+            Check: (s, t, _, ct) => s.Lifecycle.CheckUnprovisionAsync(t["typeName"], t["version"], ct),
+            Follow: (s, t, _, _) => async ct => Settle.TypeUnprovisioned(
+                (await s.Queries.GetApplicationTypesAsync(ct)).FirstOrDefault(x => x.Name == t["typeName"] && x.Version == t["version"]))),
 
         // Applications: WebActions' application target plus serviceTypes ("{name}={Stateful|Stateless}" per line).
 
         new(
-            "create-service",
+            "application.create-service",
             "application",
             "Create service",
             Risk.Confirm,
@@ -67,7 +77,7 @@ internal static class LifecycleActions
                 var stateful = types.FirstOrDefault().Stateful;
                 return
                 [
-                    new("name", "Name", "text", Default: t["name"] + "/"),
+                    new("name", "Name", "text", Default: t["name"] + "/", Required: true),
                     new(
                         "type",
                         "Service type",
@@ -80,10 +90,16 @@ internal static class LifecycleActions
                     new("persisted", "Persisted state (stateful)", "choice", YesNo, "yes"),
                 ];
             },
-            Form: true),
+            Form: true,
+            Check: (s, t, i, ct) => s.Lifecycle.CheckServiceAsync(t["applicationId"], NewService(t, i), ct),
+            Follow: (s, t, i, _) => async ct =>
+            {
+                var id = ClusterInspector.IdOf(ServiceName(t["name"], i["name"]));
+                return Settle.EntityStatus((await s.Queries.GetServiceAsync(t["applicationId"], id, ct))?.Status, nameof(ServiceStatus.Active), "service");
+            }),
 
         new(
-            "edit-service-settings",
+            "service.edit",
             "service",
             "Edit settings",
             Risk.Confirm,
@@ -91,6 +107,7 @@ internal static class LifecycleActions
             (s, t, i, ct) => s.ServiceSettings.UpdateAsync(t["serviceId"], i.Values, ct),
             "Takes effect right away; changing counts adds or removes replicas.",
             Applies: t => t["applicationId"] != ClusterQueries.SystemApplicationId,
+            Inputs: t => ServiceSettings.Keys(t["kind"] == nameof(ServiceKind.Stateful)).Select(k => new ActionInputDto(k, k, "text")).ToList(),
             Form: true,
             Prepare: async (s, t, i, ct) =>
             {
@@ -98,31 +115,36 @@ internal static class LifecycleActions
                 var settings = ServiceSettings.Read(description);
                 var changes = ServiceSettings.Changes(new ServiceSettingSet(description is StatefulServiceDescription, settings), i.Values);
                 return changes.Count == 0
-                    ? throw new ActionException("Nothing to change: every value is what the service has now.")
+                    ? throw SfxException.Invalid("Nothing to change: every value is what the service has now.")
                     : ServiceSettings.Describe(t["name"], settings, changes);
-            }),
+            },
+            // A new count is followed like a scale; other settings take effect once accepted.
+            Follow: (s, t, i, _) => i.Optional("count") is null ? null : Catalogue.ScaleFollow(s, t, i)),
 
         // Upgrades: WebActions' upgrade target plus plan (the followed plan's id; empty when unknown).
 
         new(
-            "change-upgrade-plan",
+            "upgrade.change-plan",
             "upgrade",
             "Change plan",
             Risk.Confirm,
-            (t, i) => t.Optional("plan") == i["plan"]
-                ? throw new ActionException($"The upgrade of {t["name"]} already runs {UpgradePlan.Find(i["plan"]).Title.ToLowerInvariant()}.")
-                : $"Switch the upgrade of {t["name"]} to {UpgradePlan.Find(i["plan"]).Title.ToLowerInvariant()}",
+            (t, i) => $"Switch the upgrade of {t["name"]} to {UpgradePlan.Find(i["plan"]).Title.ToLowerInvariant()}",
             (s, t, i, ct) => t["kind"] == "cluster"
                 ? s.ClusterUpgrades.ChangePlanAsync(UpgradePlan.Find(i["plan"]), ct)
                 : s.Lifecycle.ChangeUpgradePlanAsync(t["applicationId"], UpgradePlan.Find(i["plan"]), ct),
             "Applies from the next upgrade domain; manual plans wait to be resumed into each domain.",
             Applies: t => t["state"] is nameof(UpgradeState.RollingForwardInProgress) or nameof(UpgradeState.RollingForwardPending),
-            Inputs: t => [new("plan", "Plan", "choice", Plans, t.Optional("plan") ?? UpgradePlan.All[0].Id)]),
+            Inputs: t => [new("plan", "Plan", "choice", OtherPlans(t), OtherPlans(t)[0].Value, Required: true)],
+            Follow: (s, t, i, _) => async ct =>
+            {
+                var report = await Catalogue.UpgradeAsync(s, t, ct);
+                return Settle.PlanSwitched(UpgradePlan.Of(report)?.Id, UpgradePlan.Find(i["plan"]), report.InProgress);
+            }),
 
-        // Image store entries: target path, name, entry ("folder"/"file"), provision ("true" for an unprovisioned package folder).
+        // Image store entries: target path, name, entry ("folder"/"file"), and a folder's package (provisioned, unprovisioned, none or unknown).
 
         new(
-            "delete-store-content",
+            "store.delete",
             "store",
             "Delete",
             Risk.Destructive,
@@ -130,32 +152,27 @@ internal static class LifecycleActions
             (s, t, _, ct) => s.ImageStore.DeleteAsync(t["path"], ct),
             "Types already provisioned from it keep working; it can't be provisioned again without uploading it.",
             Applies: t => ImageStore.Normalize(t["path"]).Length > 0 && !ImageStore.IsReserved(t["path"]),
-            ConfirmText: t => t["name"]),
+            ConfirmText: t => t["name"],
+            Check: (s, t, _, ct) => s.ImageStore.CheckDeleteAsync(t["path"], ct),
+            Follow: (s, t, _, _) => async ct => Settle.Gone(await s.ImageStore.ExistsAsync(t["path"], ct))),
 
         new(
-            "provision-package",
+            "store.provision",
             "store",
             "Provision",
             Risk.Confirm,
             (t, _) => $"Provision the package in {ImageStore.Normalize(t["path"])}",
             null,
             "Registers the application type in it, so applications can be created from it.",
-            Applies: t => t.Optional("provision") == "true",
+            Applies: t => t["entry"] == "folder" && !ImageStore.IsReserved(t["path"]) && t.Optional("package") is not ("none" or "provisioned"),
             Start: async (s, t, _, ct) =>
             {
                 var before = (await s.Queries.GetApplicationTypesAsync(ct)).Select(x => (x.Name, x.Version)).ToHashSet();
                 await s.Lifecycle.ProvisionAsync(t["path"], ct);
                 var started = DateTime.UtcNow;
-                return async probeCt => SettleChecks.NewTypeProvisioned(before, await s.Queries.GetApplicationTypesAsync(probeCt), DateTime.UtcNow - started);
+                return async probeCt => Settle.NewTypeProvisioned(before, await s.Queries.GetApplicationTypesAsync(probeCt), DateTime.UtcNow - started);
             }),
     ];
-
-    /// <summary>"fabric:/name" for what was typed, with or without "fabric:/".</summary>
-    public static string ApplicationName(string name)
-    {
-        var trimmed = name.Trim();
-        return trimmed.StartsWith("fabric:/", StringComparison.Ordinal) ? trimmed.TrimEnd('/') : "fabric:/" + trimmed.Trim('/');
-    }
 
     /// <summary>A new service's full name: as typed when it starts with "fabric:/", else under the application.</summary>
     public static string ServiceName(string applicationName, string name)
@@ -188,29 +205,34 @@ internal static class LifecycleActions
                 : (line, false))
             .ToList();
 
-    /// <summary>The create-service form's service; its name is relative to the application, or full.</summary>
+    /// <summary>The application.create-service form's service; its name is relative to the application, or full.</summary>
     public static NewService NewService(Args application, Args inputs)
     {
         var name = ServiceName(application["name"], inputs["name"]);
         if (name.TrimEnd('/') == application["name"])
         {
-            throw new ActionException("Give the service a name.");
+            throw SfxException.Invalid("Give the service a name.");
         }
         var stateful = inputs["kind"] == nameof(ServiceKind.Stateful);
-        return new NewService(name, inputs["type"], stateful, inputs.Int("count"), inputs.Int("partitions"), inputs.Optional("persisted") != "no");
+        var service = new NewService(name, inputs["type"], stateful, inputs.Int("count"), inputs.Int("partitions"), inputs.Optional("persisted") != "no");
+        ApplicationLifecycle.Check(service);
+        foreach (var type in ServiceTypes(application).Where(t => t.Name == service.TypeName))
+        {
+            ApplicationLifecycle.CheckKind(type.Stateful, service);
+        }
+        return service;
     }
+
+    private static ActionChoice[] OtherPlans(Args upgrade) =>
+        UpgradePlan.All.Where(p => p.Id != upgrade.Optional("plan")).Select(p => new ActionChoice(p.Id, p.Title, p.Hint)).ToArray();
 
     private static string DescribeService(Args application, Args inputs)
     {
         var service = NewService(application, inputs);
         var count = service.Stateful
-            ? WebActions.Count(service.Count, "replica")
-            : service.Count == -1 ? "an instance on every node" : WebActions.Count(service.Count, "instance");
-        return $"Create {service.Name} ({service.TypeName}, {(service.Stateful ? "stateful" : "stateless")}, {count}, {WebActions.Count(service.Partitions, "partition")})";
+            ? Catalogue.Count(service.Count, "replica")
+            : service.Count == -1 ? "an instance on every node" : Catalogue.Count(service.Count, "instance");
+        var partitions = Catalogue.Count(service.Partitions, "partition");
+        return $"Create {service.Name} ({service.TypeName}, {(service.Stateful ? "stateful" : "stateless")}, {count}, {partitions})";
     }
-
-    /// <summary>Null when the upgrade doesn't say.</summary>
-    public static UpgradePlan? PlanOf(UpgradeReport report) => UpgradePlan.Of(
-        Enum.TryParse<UpgradeMode>(report.Mode, out var mode) ? mode : null,
-        Enum.TryParse<FailureAction>(report.OnFailure, out var onFailure) ? onFailure : null);
 }

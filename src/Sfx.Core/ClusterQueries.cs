@@ -1,7 +1,10 @@
 using System.Globalization;
+using System.Net;
 using Microsoft.ServiceFabric.Client;
+using Microsoft.ServiceFabric.Client.Exceptions;
 using Microsoft.ServiceFabric.Common;
 using Microsoft.ServiceFabric.Common.Exceptions;
+using Sfx.Core.Auth;
 
 namespace Sfx.Core;
 
@@ -215,6 +218,33 @@ public sealed class ClusterQueries(IServiceFabricClient client)
         ex.ErrorCode.ToString() is var code && (code.Contains(
             "NOT_FOUND",
             StringComparison.Ordinal) || code.Contains("DOES_NOT_EXIST", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Whether asking again may get another answer: anything may, a busy cluster or a failure it doesn't explain included,
+    /// but what's clearly final. For a follow waiting for something to go, the probe takes "not found" as its answer.
+    /// </summary>
+    public static bool IsTransient(Exception ex) => !IsFinal(ex);
+
+    /// <summary>
+    /// The entity isn't there, the request is invalid or not allowed (a 4xx but a time-out or too many requests), signing
+    /// in can't work, or sfx or its front end turned it down itself.
+    /// </summary>
+    private static bool IsFinal(Exception ex) => ex switch
+    {
+        IFinalFailure or ArgumentException or AuthConfigurationException or SignInNeedsPersonException or InvalidCredentialsException => true,
+        SfxException e => e.Kind is ErrorKind.Invalid or ErrorKind.NotFound or ErrorKind.Refused or ErrorKind.Conflict or ErrorKind.Unsupported,
+        ServiceFabricException { ErrorCode: FabricErrorCodes.UNKNOWN } sf => ClientError(sf.Message),
+        ServiceFabricException sf => IsGone(sf)
+            || sf.ErrorCode == FabricErrorCodes.E_INVALIDARG
+            || sf.ErrorCode.ToString().StartsWith("FABRIC_E_INVALID_", StringComparison.Ordinal),
+        _ => false,
+    };
+
+    /// <summary>The client's error for a response without a fabric error ends with its HTTP status, e.g. "… Forbidden".</summary>
+    private static bool ClientError(string message) =>
+        Enum.TryParse<HttpStatusCode>(message[(message.LastIndexOf(' ') + 1)..], out var status)
+            && (int)status is >= 400 and < 500
+            && status is not HttpStatusCode.RequestTimeout and not HttpStatusCode.TooManyRequests;
 
     /// <summary>What the query returns; null when the cluster says the entity doesn't exist (or answers with nothing).</summary>
     private static async Task<T?> OrNullAsync<T>(Func<Task<T>> query) where T : class

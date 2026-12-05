@@ -1,5 +1,6 @@
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
+using Sfx.Core.Actions;
 
 namespace Sfx.Web;
 
@@ -27,9 +28,6 @@ public sealed record SessionDto(
     bool RepairManager,
     bool FaultAnalysis,
     bool ImageStore = true);
-
-/// <summary>Optional system services; what the cluster doesn't run isn't offered.</summary>
-public sealed record SystemServices(bool EventStore, bool RepairManager, bool FaultAnalysis);
 
 public sealed record EvaluationDto(int Depth, string Kind, string Health, string Description);
 
@@ -201,7 +199,7 @@ public sealed record DomainDto(string Name, string State);
 
 public sealed record UpgradingNodeDto(string Node, string Phase, IReadOnlyList<string> PendingSafetyChecks);
 
-/// <param name="Actions">upgrade.resume, upgrade.rollback and change-upgrade-plan, where they apply.</param>
+/// <param name="Actions">upgrade.resume, upgrade.rollback and upgrade.change-plan, where they apply.</param>
 /// <param name="Plan">The id of the <see cref="UpgradePlan"/> it follows (e.g. "monitored-manual"); null when it doesn't say.</param>
 public sealed record UpgradeDto(
     string Name,
@@ -227,7 +225,9 @@ public sealed record EventDto(DateTime Time, string Kind, string EntityKind, str
 
 public sealed record EventsDto(IReadOnlyList<EventDto> Events, string? Unavailable);
 
-public sealed record ActivityDto(DateTimeOffset Time, string User, string Context, string Action, string Outcome, bool Succeeded);
+/// <param name="Result">"ok", "failed", or "unknown" when sfx stopped watching before the cluster was done.</param>
+/// <param name="Via">The front end that made the change, when the log says: "sfx cli".</param>
+public sealed record ActivityDto(DateTimeOffset Time, string User, string Context, string Action, string Outcome, string Result, string? Via = null);
 
 public sealed record TextDto(string Text, string Format);
 
@@ -293,6 +293,6 @@ internal static class Dto
             r.HealthCheckPhase,
             r.Evaluations.Select(Evaluation).ToList(),
             actions,
-            LifecycleActions.PlanOf(r)?.Id);
+            UpgradePlan.Of(r)?.Id);
     }
 }

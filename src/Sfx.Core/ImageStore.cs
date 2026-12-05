@@ -75,6 +75,9 @@ public sealed record ImageStoreTypeCopy(string Path, string TypeName, IReadOnlyL
 /// </summary>
 public sealed class ImageStore(IServiceFabricClient client)
 {
+    /// <summary>An upload's name in the operations list and the palette; it isn't a catalogue action.</summary>
+    public const string UploadActionId = "store.upload";
+
     /// <summary>
     /// The cluster's own folders: Store holds the copies of provisioned application types, WindowsFabricStore those
     /// of provisioned Service Fabric versions. sfx doesn't upload to or delete from them.
@@ -134,6 +137,20 @@ public sealed class ImageStore(IServiceFabricClient client)
         return new ImageStoreListing(folder, folders, files);
     }
 
+    /// <summary>Whether a file or folder is at <paramref name="path"/>.</summary>
+    public async Task<bool> ExistsAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await BrowseAsync(Normalize(path), cancellationToken);
+            return true;
+        }
+        catch (SfxException ex) when (ex.Kind == ErrorKind.NotFound)
+        {
+            return false;
+        }
+    }
+
     private async Task<ImageStoreContent?> BrowseAsync(string folder, CancellationToken cancellationToken)
     {
         ImageStoreContent? content;
@@ -145,7 +162,7 @@ public sealed class ImageStore(IServiceFabricClient client)
         }
         catch (ServiceFabricException ex) when (ClusterQueries.IsGone(ex))
         {
-            throw new NotFoundException($"There's nothing at {folder} in the image store.", ex);
+            throw SfxException.NotFound($"There's nothing at {folder} in the image store.", ex);
         }
         catch (Exception ex) when (ex is ServiceFabricException or ServiceFabricRequestException && !cancellationToken.IsCancellationRequested)
         {
@@ -153,7 +170,7 @@ public sealed class ImageStore(IServiceFabricClient client)
             throw;
         }
         // The cluster answers a path that isn't there with nothing at all.
-        return content is null && folder.Length > 0 ? throw new NotFoundException($"There's nothing at {folder} in the image store.") : content;
+        return content is null && folder.Length > 0 ? throw SfxException.NotFound($"There's nothing at {folder} in the image store.") : content;
     }
 
     /// <summary>A failure browsing a store that isn't the native one is explained as that.</summary>
@@ -170,9 +187,8 @@ public sealed class ImageStore(IServiceFabricClient client)
         }
         if (kind is not ImageStoreKind.Native)
         {
-            throw new RefusedException(
+            throw SfxException.Conflict(
                 $"This cluster keeps packages in {Describe(kind)}, which can't be browsed through the cluster; only the native image store (fabric:ImageStore) can.",
-                conflict: true,
                 failure);
         }
     }
@@ -196,7 +212,7 @@ public sealed class ImageStore(IServiceFabricClient client)
         }
         catch (ServiceFabricException ex) when (ClusterQueries.IsGone(ex))
         {
-            throw new NotFoundException($"There's nothing at {folder} in the image store.", ex);
+            throw SfxException.NotFound($"There's nothing at {folder} in the image store.", ex);
         }
         catch (Exception ex) when (ex is ServiceFabricException or ServiceFabricRequestException && !cancellationToken.IsCancellationRequested)
         {
@@ -251,7 +267,7 @@ public sealed class ImageStore(IServiceFabricClient client)
                 return content.Files.Any(file => file.Name.Equals(LocalPackage.ManifestFile, StringComparison.OrdinalIgnoreCase)) ? f : null;
             }
             // Deleted since the root was listed.
-            catch (NotFoundException)
+            catch (SfxException ex) when (ex.Kind is ErrorKind.NotFound)
             {
                 return null;
             }
@@ -268,7 +284,7 @@ public sealed class ImageStore(IServiceFabricClient client)
         {
             store = await GetContentAsync(ReservedFolders[0], cancellationToken);
         }
-        catch (NotFoundException)
+        catch (SfxException ex) when (ex.Kind is ErrorKind.NotFound)
         {
             return [];
         }
@@ -279,7 +295,7 @@ public sealed class ImageStore(IServiceFabricClient client)
                 var content = await GetContentAsync(f.Path, cancellationToken);
                 return new ImageStoreTypeCopy(f.Path, f.Name, ManifestVersions(content.Files.Select(file => file.Name)));
             }
-            catch (NotFoundException)
+            catch (SfxException ex) when (ex.Kind is ErrorKind.NotFound)
             {
                 return null;
             }
@@ -357,33 +373,57 @@ public sealed class ImageStore(IServiceFabricClient client)
     /// </summary>
     public async Task DeleteAsync(string path, CancellationToken cancellationToken)
     {
-        var target = Normalize(path);
-        if (target.Length == 0)
-        {
-            throw new RefusedException("Choose what to delete: the image store's root can't be deleted.");
-        }
-        if (IsReserved(target))
-        {
-            throw new RefusedException(
-                $"{TopOf(target)} is the cluster's own copy of what's provisioned; deleting from it breaks provisioning. Unprovision instead.",
-                conflict: true);
-        }
-
-        var types = await new ClusterQueries(client).GetApplicationTypesAsync(cancellationToken);
-        if (MatchPackage(TopOf(target), types).Provisioned is { Status: nameof(ApplicationTypeStatus.Provisioning) } provisioning)
-        {
-            throw new RefusedException(
-                $"{provisioning.Name} {provisioning.Version} is still being provisioned from {TopOf(target)}; wait for it to finish.",
-                conflict: true);
-        }
+        var target = await CheckDeleteAsync(path, cancellationToken);
         try
         {
             await client.ImageStore.DeleteImageStoreContentAsync(target, cancellationToken: cancellationToken);
         }
         catch (ServiceFabricException ex) when (ClusterQueries.IsGone(ex))
         {
-            throw new NotFoundException($"There's nothing at {target} in the image store.", ex);
+            throw SfxException.NotFound($"There's nothing at {target} in the image store.", ex);
         }
+    }
+
+    /// <summary>Refuses what <see cref="DeleteAsync"/> would, changing nothing; returns the path to delete.</summary>
+    public async Task<string> CheckDeleteAsync(string path, CancellationToken cancellationToken)
+    {
+        var target = Normalize(path);
+        if (target.Length == 0)
+        {
+            throw SfxException.Invalid("Choose what to delete: the image store's root can't be deleted.");
+        }
+        if (IsReserved(target))
+        {
+            throw SfxException.Conflict(
+                $"{TopOf(target)} is the cluster's own copy of what's provisioned; deleting from it breaks provisioning. Unprovision instead.");
+        }
+
+        var types = await new ClusterQueries(client).GetApplicationTypesAsync(cancellationToken);
+        if (MatchPackage(TopOf(target), types).Provisioned is { Status: nameof(ApplicationTypeStatus.Provisioning) } provisioning)
+        {
+            throw SfxException.Conflict($"{provisioning.Name} {provisioning.Version} is still being provisioned from {TopOf(target)}; wait for it to finish.");
+        }
+        return target;
+    }
+
+    /// <summary>
+    /// Refuses what <see cref="UploadFolderAsync"/> would before copying anything, changing nothing; returns the path
+    /// in the store to upload to.
+    /// </summary>
+    public async Task<string> CheckUploadAsync(string localFolder, string storePath, CancellationToken cancellationToken)
+    {
+        var target = UploadPath(storePath);
+        var root = Path.GetFullPath(localFolder);
+        if (!Directory.Exists(root))
+        {
+            throw SfxException.Invalid($"There's no folder {root}.");
+        }
+        var connection = await GetConnectionStringAsync(cancellationToken);
+        if (KindOf(connection) == ImageStoreKind.FileShare)
+        {
+            ShareOf(connection);
+        }
+        return target;
     }
 
     /// <summary>
@@ -391,12 +431,8 @@ public sealed class ImageStore(IServiceFabricClient client)
     /// </summary>
     public async Task UploadFolderAsync(string localFolder, string storePath, IProgress<UploadProgress>? progress, CancellationToken cancellationToken)
     {
-        var target = RequireUploadPath(storePath);
+        var target = await CheckUploadAsync(localFolder, storePath, cancellationToken);
         var root = Path.GetFullPath(localFolder);
-        if (!Directory.Exists(root))
-        {
-            throw new RefusedException($"There's no folder {root}.");
-        }
 
         var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Select(f => new FileInfo(f)).ToList();
         var folders = Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories).Prepend(root).ToList();
@@ -406,7 +442,7 @@ public sealed class ImageStore(IServiceFabricClient client)
         var connection = await GetConnectionStringAsync(cancellationToken);
         if (KindOf(connection) == ImageStoreKind.FileShare)
         {
-            await CopyToShareAsync(connection, root, target, files, tracker, cancellationToken);
+            await CopyToShareAsync(ShareOf(connection), root, target, files, tracker, cancellationToken);
             return;
         }
 
@@ -468,14 +504,8 @@ public sealed class ImageStore(IServiceFabricClient client)
         }
     }
 
-    /// <summary>A file share image store is written to directly, as the Service Fabric client does, when this machine reaches it.</summary>
-    private static async Task CopyToShareAsync(
-        string connection,
-        string root,
-        string target,
-        IReadOnlyList<FileInfo> files,
-        Tracker tracker,
-        CancellationToken cancellationToken)
+    /// <summary>The folder a file share image store's connection string names; refused when this machine can't reach it.</summary>
+    private static string ShareOf(string connection)
     {
         string share;
         try
@@ -486,10 +516,20 @@ public sealed class ImageStore(IServiceFabricClient client)
         {
             share = connection.Trim()["file:".Length..];
         }
-        if (!Directory.Exists(share))
-        {
-            throw new RefusedException($"This cluster keeps packages in a file share ({share}) that this machine can't reach.", conflict: true);
-        }
+        return Directory.Exists(share)
+            ? share
+            : throw SfxException.Conflict($"This cluster keeps packages in a file share ({share}) that this machine can't reach.");
+    }
+
+    /// <summary>A file share image store is written to directly, as the Service Fabric client does, when this machine reaches it.</summary>
+    private static async Task CopyToShareAsync(
+        string share,
+        string root,
+        string target,
+        IReadOnlyList<FileInfo> files,
+        Tracker tracker,
+        CancellationToken cancellationToken)
+    {
         foreach (var file in files)
         {
             var destination = Path.Combine(share, target, Path.GetRelativePath(root, file.FullName));
@@ -562,20 +602,21 @@ public sealed class ImageStore(IServiceFabricClient client)
         return safe.ToString();
     }
 
-    private static string RequireUploadPath(string storePath)
+    /// <summary>Where an upload to <paramref name="storePath"/> goes, refusing the root, odd parts and the reserved folders.</summary>
+    public static string UploadPath(string storePath)
     {
         var target = Normalize(storePath).Replace('\\', '/');
         if (target.Length == 0)
         {
-            throw new RefusedException("Choose where in the image store to upload to.");
+            throw SfxException.Invalid("Choose where in the image store to upload to.");
         }
-        if (target.Split('/').Any(part => part is "" or "." or ".."))
+        if (target.Split('/').Any(part => part.Trim() is "" or "." or ".."))
         {
-            throw new RefusedException($"'{storePath}' isn't a path in the image store: it can't have empty, '.' or '..' parts.");
+            throw SfxException.Invalid($"'{storePath.Trim()}' isn't a path in the image store: it can't have empty, '.' or '..' parts.");
         }
         if (IsReserved(target))
         {
-            throw new RefusedException($"{TopOf(target)} is reserved for the cluster's own copies; upload somewhere else.");
+            throw SfxException.Invalid($"{TopOf(target)} is reserved for the cluster's own copies; upload somewhere else.");
         }
         return target;
     }

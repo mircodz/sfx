@@ -49,7 +49,7 @@ public sealed class ShellSessionTests : IDisposable
     /// <summary>Starts resetting the partition's load and returns its confirmation, which has opened.</summary>
     private ConfirmDialog ResetLoad(Shell shell)
     {
-        shell.Views.PartitionActions(Service).Single(a => a.Title == "Reset partition load").Run(Partition);
+        shell.Views.PartitionActions(Service).Single(a => a.Id == "partition.reset-load").Run(Partition);
         return Assert.IsType<ConfirmDialog>(_app.TopOverlay?.Content);
     }
 

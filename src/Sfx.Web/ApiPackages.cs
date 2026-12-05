@@ -1,5 +1,6 @@
 using Microsoft.ServiceFabric.Common;
 using Sfx.Core;
+using Sfx.Core.Actions;
 
 namespace Sfx.Web;
 
@@ -27,23 +28,26 @@ public sealed record CodePackageDto(
 internal static class ApiPackages
 {
     public static void Map(RouteGroupBuilder api) =>
-        api.MapGet("/nodes/{name}/packages", async (UiSession s, string name, CancellationToken ct) =>
+        api.MapGet("/nodes/{name}/packages", (UiSession s, string name, CancellationToken ct) => PackagesAsync(s, name, ct));
+
+    /// <summary>What's deployed on <paramref name="node"/>; none when it can't host replicas or, not up, doesn't answer.</summary>
+    internal static async Task<IReadOnlyList<DeployedPackageDto>> PackagesAsync(UiSession s, string node, CancellationToken ct)
+    {
+        var status = (await s.Inspector.GetNodeAsync(node, ct)).NodeStatus?.ToString() ?? "";
+        if (!ClusterQueries.MayHostReplicas(status))
         {
-            var status = (await s.Inspector.GetNodeAsync(name, ct)).NodeStatus?.ToString() ?? "";
-            if (!ClusterQueries.MayHostReplicas(status))
-            {
-                return [];
-            }
-            try
-            {
-                return await LoadAsync(s, name, ct);
-            }
-            // A disabled or disabling node may not answer for its packages; show none rather than fail.
-            catch (Exception) when (status != nameof(NodeStatus.Up) && !ct.IsCancellationRequested)
-            {
-                return [];
-            }
-        });
+            return [];
+        }
+        try
+        {
+            return await LoadAsync(s, node, ct);
+        }
+        // A disabled or disabling node may not answer for its packages; show none rather than fail.
+        catch (Exception) when (status != nameof(NodeStatus.Up) && !ct.IsCancellationRequested)
+        {
+            return [];
+        }
+    }
 
     private static async Task<IReadOnlyList<DeployedPackageDto>> LoadAsync(UiSession s, string node, CancellationToken ct)
     {
@@ -81,16 +85,7 @@ internal static class ApiPackages
                         c.LastExitCode,
                         c.Activations,
                         c.ActivationFailures,
-                        WebActions.For(s, "codepackage", new Dictionary<string, string>
-                        {
-                            ["node"] = node,
-                            ["applicationId"] = p.App.Id,
-                            ["application"] = p.App.Name,
-                            ["servicePackage"] = p.Package.Name,
-                            ["codePackage"] = c.Name,
-                            ["instanceId"] = c.InstanceId,
-                            ["activationId"] = c.ActivationId,
-                        })))
+                        WebActions.For(s, "codepackage", Targets.CodePackage(node, p.App.Id, p.App.Name, p.Package.Name, c))))
                     .ToList()))
             .OrderBy(p => p.Application, StringComparer.Ordinal)
             .ThenBy(p => p.ServicePackage, StringComparer.Ordinal)

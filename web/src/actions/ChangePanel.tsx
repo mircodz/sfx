@@ -6,6 +6,8 @@ import { Icon } from "../ui/Icon";
 import { Notice } from "../ui/Notice";
 import { SidePanel } from "../ui/Overlay";
 import { Section } from "../ui/Section";
+import { canConfirm } from "./confirm";
+import { TypeToConfirm } from "./ConfirmAction";
 import { errorText, subject, useRun } from "./run";
 import "./actions.css";
 
@@ -42,6 +44,8 @@ export function ChangePanel({
     const [step, setStep] = useState<"edit" | "review">("edit");
     const [running, setRunning] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [typedText, setTypedText] = useState("");
+    const typed = action.risk === "destructive" && !!action.confirmText;
     const dirty = draft.changes.length > 0;
     // A double click on "Review changes" mustn't land on the button that replaces it and submit unseen.
     const reviewedAt = useRef(0);
@@ -56,7 +60,7 @@ export function ChangePanel({
         setRunning(true);
         setError(null);
         try {
-            await run(action, draft.inputs);
+            await run(action, draft.inputs, typedText);
             onClose();
         } catch (err) {
             setError(errorText(err));
@@ -91,11 +95,16 @@ export function ChangePanel({
                     </>
                 ) : (
                     <>
-                        <Button key="submit" variant="primary" disabled={running || draft.errors > 0 || Date.now() - reviewedAt.current < 400} onClick={submit}>
+                        <Button
+                            key="submit"
+                            variant={typed ? "danger-filled" : "primary"}
+                            disabled={running || draft.errors > 0 || !canConfirm(action, typedText) || Date.now() - reviewedAt.current < 400}
+                            onClick={submit}
+                        >
                             {running ? "Working…" : draft.submitLabel}
                         </Button>
                         {/* Mounts with the step, so focus lands here rather than on the run button. */}
-                        <Button key="back" autoFocus disabled={running} onClick={() => setStep("edit")}>
+                        <Button key="back" autoFocus={!typed} disabled={running} onClick={() => setStep("edit")}>
                             Back
                         </Button>
                     </>
@@ -118,6 +127,7 @@ export function ChangePanel({
                         <p className="change-effect">{draft.effect}</p>
                     </Section>
                     {rollout}
+                    {typed && <TypeToConfirm text={action.confirmText!} value={typedText} onChange={setTypedText} />}
                     {error && <Notice tone="danger">{error}</Notice>}
                 </>
             )}

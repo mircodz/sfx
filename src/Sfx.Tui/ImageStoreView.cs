@@ -11,7 +11,16 @@ namespace Sfx.Tui;
 
 /// <summary>A folder or file in the image store, with the package a top-level folder holds.</summary>
 /// <param name="Size">In bytes; for a folder, null until it's been added up.</param>
-public sealed record StoreEntry(string Path, string Name, bool Folder, long? Size, long? FileCount, DateTime? Modified, ImageStorePackage? Package);
+/// <param name="LookedIn">Whether it's known if the folder holds a package: a top-level folder, once the packages were read.</param>
+public sealed record StoreEntry(
+    string Path,
+    string Name,
+    bool Folder,
+    long? Size,
+    long? FileCount,
+    DateTime? Modified,
+    ImageStorePackage? Package,
+    bool LookedIn);
 
 /// <summary>
 /// The image store, a folder per page under the breadcrumb: Enter opens a folder, backspace goes up. Top-level
@@ -20,17 +29,12 @@ public sealed record StoreEntry(string Path, string Name, bool Folder, long? Siz
 /// </summary>
 public sealed partial class Views
 {
-    public const string UploadActionId = "store.upload";
-
     private static readonly TimeSpan StoreCacheFor = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan SizeBudget = TimeSpan.FromSeconds(1.5);
 
-    private ImageStore? _store;
     private readonly ConcurrentDictionary<string, Task<long>> _folderSizes = new();
     private (DateTime At, Task<IReadOnlyList<ImageStorePackage>> Packages)? _packages;
     private (DateTime At, Task<ImageStoreUsage?> Usage)? _usage;
-
-    private ImageStore Store => _store ??= new ImageStore(queries.Client);
 
     public IResourceView ImageStoreRoot() => ImageStoreFolder("");
 
@@ -55,26 +59,16 @@ public sealed partial class Views
                 Note = () => note,
             }
             .HighlightingChanges()
-            .Acting(StoreEntryActions(folder), host)
+            .Acting(StoreActions())
             .Offering(
                 [
-                    new AppAction(UploadActionId, "Upload a folder or package from this machine here", (string? local) =>
-                    {
-                        if (string.IsNullOrWhiteSpace(local))
-                        {
-                            host.Command("upload ");
-                        }
-                        else
-                        {
-                            UploadToStore(local, folder);
-                        }
-                    })
+                    new AppAction(ImageStore.UploadActionId, "Upload a folder or package from this machine here", (string? local) => Upload(local, folder))
                     {
                         Group = "Image store",
-                        Keys = [Upload],
+                        Keys = ["u"],
                         Commands = ["upload"],
                         ArgumentHint = "<path>",
-                        When = () => host.Allows(ActionRisk.Confirm, power: false) && !ImageStore.IsReserved(folder),
+                        When = () => !session.ReadOnly && !ImageStore.IsReserved(folder),
                     },
                 ])
             .Column(
@@ -111,21 +105,23 @@ public sealed partial class Views
     /// <summary>A folder's entries, folders first; at the root, with packages and how much of the store is used.</summary>
     private async Task<(IReadOnlyList<StoreEntry> Entries, string? Usage)> StoreEntriesAsync(string folder, CancellationToken cancellationToken)
     {
-        var listing = await Store.GetContentAsync(folder, cancellationToken);
+        var listing = await session.ImageStore.GetContentAsync(folder, cancellationToken);
         var root = folder.Length == 0;
-        var packages = root ? Cached(ref _packages, () => Store.GetPackagesAsync(CancellationToken.None)) : null;
-        var usage = root ? Cached(ref _usage, () => Store.GetUsageAsync(CancellationToken.None)) : null;
+        var packages = root ? Cached(ref _packages, () => session.ImageStore.GetPackagesAsync(CancellationToken.None)) : null;
+        var usage = root ? Cached(ref _usage, () => session.ImageStore.GetUsageAsync(CancellationToken.None)) : null;
 
         // Sizes take a call per folder (more on old clusters): wait a moment for them, then leave the rest for later.
         var sizes = listing.Folders.ToDictionary(f => f.Path, f => _folderSizes.GetOrAdd(f.Path, path => FolderSizeAsync(path)));
         await Task.WhenAny(Task.WhenAll(sizes.Values), Task.Delay(SizeBudget, cancellationToken));
 
-        var byPath = new Dictionary<string, ImageStorePackage>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, ImageStorePackage>? byPath = null;
         if (packages is not null)
         {
             try
             {
-                foreach (var package in await packages.WaitAsync(SizeBudget, cancellationToken))
+                var read = await packages.WaitAsync(SizeBudget, cancellationToken);
+                byPath = new Dictionary<string, ImageStorePackage>(StringComparer.OrdinalIgnoreCase);
+                foreach (var package in read)
                 {
                     byPath[ImageStore.Normalize(package.Path)] = package;
                 }
@@ -155,8 +151,9 @@ public sealed partial class Views
                 sizes[f.Path].IsCompletedSuccessfully ? sizes[f.Path].Result : null,
                 f.FileCount,
                 null,
-                byPath.GetValueOrDefault(ImageStore.Normalize(f.Path))))
-            .Concat(listing.Files.Select(f => new StoreEntry(f.Path, f.Name, false, f.Size, null, f.Modified, null)))
+                byPath?.GetValueOrDefault(ImageStore.Normalize(f.Path)),
+                byPath is not null))
+            .Concat(listing.Files.Select(f => new StoreEntry(f.Path, f.Name, false, f.Size, null, f.Modified, null, false)))
             .ToList();
         return (entries, used);
     }
@@ -165,7 +162,7 @@ public sealed partial class Views
     {
         try
         {
-            return await Store.GetFolderSizeAsync(path, CancellationToken.None);
+            return await session.ImageStore.GetFolderSizeAsync(path, CancellationToken.None);
         }
         catch
         {
@@ -201,110 +198,22 @@ public sealed partial class Views
     }
 
     /// <summary>Forgets what was read about the store, after a change.</summary>
-    private void StoreChanged(string path)
+    public void StoreChanged()
     {
         _packages = null;
         _usage = null;
-        var normalized = ImageStore.Normalize(path);
-        foreach (var key in _folderSizes.Keys.Where(key => normalized.StartsWith(ImageStore.Normalize(key), StringComparison.OrdinalIgnoreCase)
-            || ImageStore.Normalize(key).StartsWith(normalized, StringComparison.OrdinalIgnoreCase)))
-        {
-            _folderSizes.TryRemove(key, out _);
-        }
+        _folderSizes.Clear();
     }
 
-    private IReadOnlyList<EntityAction<StoreEntry>> StoreEntryActions(string folder) =>
-    [
-        new(
-            "Provision the package in this folder",
-            ActionRisk.Confirm,
-            e => ProvisionStored(e.Path),
-            [Provision],
-            ["provision-folder"],
-            AppliesTo: e => e.Folder && !ImageStore.IsReserved(e.Path) && e.Package?.Provisioned is null),
-
-        new(
-            "Delete from the image store",
-            ActionRisk.Destructive,
-            e => host.Run(new Operation(
-                $"Delete {e.Path} from the image store",
-                e.Name,
-                ActionRisk.Destructive,
-                async (ct, _) =>
-                {
-                    await Store.DeleteAsync(e.Path, ct);
-                    StoreChanged(e.Path);
-                },
-                e.Folder ? "Everything in it is deleted; a provisioned type keeps its own copy." : "The file is deleted.")
-            {
-                Track = async (_, ct) =>
-                {
-                    var listing = await Store.GetContentAsync(folder, ct);
-                    return Tracking.Gone(listing.Folders.Select(f => f.Path).Concat(listing.Files.Select(f => f.Path))
-                        .Any(path => ImageStore.Normalize(path) == ImageStore.Normalize(e.Path)));
-                },
-            }),
-            [Delete],
-            ["delete"],
-            Power: true,
-            AppliesTo: e => !ImageStore.IsReserved(e.Path)),
-    ];
-
-    /// <summary>
-    /// Uploads a folder from this machine into <paramref name="folder"/>, under its own name; a .sfpkg or .zip package
-    /// goes in unpacked, as "{type}_{version}".
-    /// </summary>
-    private void UploadToStore(string local, string folder)
+    private void Upload(string? local, string folder)
     {
-        var full = PathCompletion.Expand(local);
-        if (Directory.Exists(full))
+        if (string.IsNullOrWhiteSpace(local))
         {
-            var target = Join(folder, ImageStore.SafeName(Path.GetFileName(Path.TrimEndingDirectorySeparator(full))));
-            host.Run(UploadOperation(full, target, () => full, () => { }));
-        }
-        else if (File.Exists(full) && PathCompletion.IsPackage(full))
-        {
-            host.Load($"reading {local}", _ => Task.Run(() =>
-            {
-                using var package = LocalPackage.Open(full);
-                return package.StorePath;
-            }), storePath =>
-            {
-                LocalPackage? package = null;
-                host.Run(UploadOperation(full, Join(folder, storePath), () => (package = LocalPackage.Open(full)).Folder, () => package?.Dispose()));
-            });
+            host.Command("upload ");
         }
         else
         {
-            host.Warn($"{local} isn't a folder, an .sfpkg or a .zip");
+            host.Upload(local, folder);
         }
     }
-
-    internal Operation UploadOperation(string local, string target, Func<string> open, Action close)
-    {
-        var progress = new OperationProgress();
-        return new Operation(
-            $"Upload {Path.GetFileName(Path.TrimEndingDirectorySeparator(local))} to the image store",
-            target,
-            ActionRisk.Confirm,
-            async (ct, _) =>
-            {
-                try
-                {
-                    await Store.UploadFolderAsync(open(), target, Reporting(progress, "uploaded"), ct);
-                }
-                finally
-                {
-                    close();
-                    StoreChanged(target);
-                }
-            },
-            "Whatever is already there under that name is overwritten.")
-        {
-            Details = Facts(("From", local), ("To", $"image store › {target}")),
-            Progress = progress,
-        };
-    }
-
-    private static string Join(string folder, string name) => folder.Length == 0 ? name : $"{folder}/{name}";
 }

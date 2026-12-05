@@ -92,6 +92,9 @@ public sealed class ServiceSettings(IServiceFabricClient client)
         ["instance-restart-wait"] = ServiceUpdateFlags.InstanceRestartWaitDuration,
     };
 
+    /// <summary>The keys <see cref="UpdateAsync"/> takes for a stateful or stateless service.</summary>
+    public static IEnumerable<string> Keys(bool stateful) => (stateful ? StatefulFlags : StatelessFlags).Keys;
+
     public async Task<ServiceSettingSet> GetAsync(string serviceId, CancellationToken cancellationToken)
     {
         var description = await client.Services.GetServiceDescriptionAsync(serviceId, cancellationToken: cancellationToken);
@@ -132,7 +135,7 @@ public sealed class ServiceSettings(IServiceFabricClient client)
 
     /// <summary>
     /// Checks and normalizes a value typed for <paramref name="setting"/>: durations become seconds ("5m" is "300"),
-    /// choices take their listed casing. A <see cref="RefusedException"/> says what's expected otherwise.
+    /// choices take their listed casing. A <see cref="SfxException"/> says what's expected otherwise.
     /// </summary>
     public static string Parse(ServiceSetting setting, string text)
     {
@@ -152,15 +155,15 @@ public sealed class ServiceSettings(IServiceFabricClient client)
                     // -1 means every node; 0 instances isn't a count the cluster takes.
                     && !(setting.Min == -1 && count == 0)
                     ? count.ToString(CultureInfo.InvariantCulture)
-                    : throw new RefusedException($"{setting.Title} must be a whole number {range}".TrimEnd() + ".");
+                    : throw SfxException.Invalid($"{setting.Title} must be a whole number {range}".TrimEnd() + ".");
             case SettingKind.Seconds:
                 return Seconds(text) is { } seconds
                     ? seconds.ToString(CultureInfo.InvariantCulture)
-                    : throw new RefusedException($"{setting.Title} must be a number of seconds, or a number with s, m, h or d (like 30s, 5m, 1h).");
+                    : throw SfxException.Invalid($"{setting.Title} must be a number of seconds, or a number with s, m, h or d (like 30s, 5m, 1h).");
             case SettingKind.Choice or SettingKind.Flag:
                 var choices = setting.Choices ?? Booleans;
                 return choices.FirstOrDefault(c => c.Equals(text, StringComparison.OrdinalIgnoreCase))
-                    ?? throw new RefusedException($"{setting.Title} must be one of: {string.Join(", ", choices)}.");
+                    ?? throw SfxException.Invalid($"{setting.Title} must be one of: {string.Join(", ", choices)}.");
             default:
                 return text;
         }
@@ -210,7 +213,7 @@ public sealed class ServiceSettings(IServiceFabricClient client)
         foreach (var (key, text) in values)
         {
             var setting = byKey.GetValueOrDefault(key)
-                ?? throw new RefusedException($"A {(current.Stateful ? "stateful" : "stateless")} service has no setting '{key}'.");
+                ?? throw SfxException.Invalid($"A {(current.Stateful ? "stateful" : "stateless")} service has no setting '{key}'.");
             if (text.Trim() == setting.Value)
             {
                 continue;
@@ -226,11 +229,11 @@ public sealed class ServiceSettings(IServiceFabricClient client)
             int.TryParse(changes.GetValueOrDefault(key) ?? byKey.GetValueOrDefault(key)?.Value, CultureInfo.InvariantCulture, out var n) ? n : null;
         if (current.Stateful && After("min-replicas") is { } minReplicas && After("count") is { } target && minReplicas > target)
         {
-            throw new RefusedException($"Min replicas ({minReplicas}) can't be more than target replicas ({target}).");
+            throw SfxException.Invalid($"Min replicas ({minReplicas}) can't be more than target replicas ({target}).");
         }
         if (!current.Stateful && After("min-instances") is { } minInstances && After("count") is { } instances and not -1 && minInstances > instances)
         {
-            throw new RefusedException($"Min instances ({minInstances}) can't be more than instances ({instances}).");
+            throw SfxException.Invalid($"Min instances ({minInstances}) can't be more than instances ({instances}).");
         }
         return changes;
     }

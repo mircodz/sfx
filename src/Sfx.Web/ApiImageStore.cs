@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Net.Http.Headers;
 using Sfx.Core;
+using Sfx.Core.Actions;
 
 namespace Sfx.Web;
 
@@ -25,7 +26,7 @@ public sealed record StoreUsageDto(
 /// <param name="Size">In bytes, if asked for (GET /api/store/size) within the last minute; null otherwise.</param>
 /// <param name="Package">Set for a top-level folder holding an application package (an ApplicationManifest.xml).</param>
 /// <param name="Reserved">One of the cluster's own folders (Store, WindowsFabricStore) or in one: never deleted.</param>
-/// <param name="Actions">delete-store-content and provision-package, where they apply.</param>
+/// <param name="Actions">store.delete and store.provision, where they apply.</param>
 public sealed record StoreFolderDto(
     string Path,
     string Name,
@@ -54,27 +55,12 @@ public sealed record UploadResultDto(string OperationId, string Message);
 internal static class ApiImageStore
 {
     public const long MaxUpload = 4L * 1024 * 1024 * 1024;
-    public const string UploadActionId = "upload-package";
-
-    private static readonly TimeSpan UploadTimeout = TimeSpan.FromHours(6);
 
     public static void Map(RouteGroupBuilder api, UiHost host)
     {
-        api.MapGet("/store", async (UiSession s, string? path, CancellationToken ct) =>
-        {
-            var folder = ImageStore.Normalize(path);
-            var root = folder.Length == 0;
-            var listing = s.ImageStore.GetContentAsync(folder, ct);
-            var kind = KindAsync(s, ct);
-            var usage = root ? s.ImageStore.GetUsageAsync(ct) : Task.FromResult<ImageStoreUsage?>(null);
-            var packages = root ? PackagesAsync(
-                s,
-                ct) : Task.FromResult<IReadOnlyDictionary<string, ImageStorePackage>>(new Dictionary<string, ImageStorePackage>());
-            var l = await listing;
-            return Listing(s, l, await kind, await usage, await packages);
-        });
+        api.MapGet("/store", (UiSession s, string? path, CancellationToken ct) => ApiReads.StoreAsync(s, path, ct));
 
-        api.MapGet("/store/size", async (UiSession s, string? path, CancellationToken ct) => new StoreSizeDto(await s.GetFolderSizeAsync(path ?? "", ct)));
+        api.MapGet("/store/size", (UiSession s, string? path, CancellationToken ct) => ApiReads.StoreSizeAsync(s, path, ct));
 
         api.MapPost("/store/upload", (UiSession s, HttpContext context) =>
         {
@@ -89,7 +75,7 @@ internal static class ApiImageStore
         ImageStoreListing listing,
         string kind,
         ImageStoreUsage? usage,
-        IReadOnlyDictionary<string, ImageStorePackage> packages)
+        IReadOnlyDictionary<string, ImageStorePackage>? packages)
     {
         static StoreUseDto? Use(ImageStoreUse? u) => u is null ? null : new StoreUseDto(u.Bytes, u.Files);
         return new StoreDto(
@@ -100,8 +86,8 @@ internal static class ApiImageStore
                 : new StoreUsageDto(usage.DiskCapacity, usage.DiskAvailable, Use(usage.Metadata), Use(usage.Staging), Use(usage.Copy), Use(usage.Register)),
             listing.Folders.Select(f =>
             {
-                var package = packages.GetValueOrDefault(f.Path);
-                var target = Target(f.Path, f.Name, "folder", provision: package is { Provisioned: null });
+                var package = packages?.GetValueOrDefault(f.Path);
+                var target = Targets.StoreFolder(f.Path, f.Name, package, lookedIn: packages is not null);
                 return new StoreFolderDto(
                     f.Path,
                     f.Name,
@@ -121,18 +107,10 @@ internal static class ApiImageStore
                 f.Size,
                 f.Version.Length > 0 ? f.Version : null,
                 f.Modified,
-                WebActions.For(s, "store", Target(f.Path, f.Name, "file", provision: false)))).ToList());
+                WebActions.For(s, "store", Targets.StoreFile(f.Path, f.Name)))).ToList());
     }
 
-    private static Dictionary<string, string> Target(string path, string name, string entry, bool provision) => new()
-    {
-        ["path"] = path,
-        ["name"] = name,
-        ["entry"] = entry,
-        ["provision"] = provision ? "true" : "false",
-    };
-
-    private static async Task<string> KindAsync(UiSession s, CancellationToken ct)
+    internal static async Task<string> KindAsync(UiSession s, CancellationToken ct)
     {
         try
         {
@@ -145,7 +123,8 @@ internal static class ApiImageStore
     }
 
     /// <summary>None when they can't be told, so the listing still shows.</summary>
-    private static async Task<IReadOnlyDictionary<string, ImageStorePackage>> PackagesAsync(UiSession s, CancellationToken ct)
+    /// <summary>The top-level folders' packages by path; null when they can't be read.</summary>
+    internal static async Task<IReadOnlyDictionary<string, ImageStorePackage>?> PackagesAsync(UiSession s, CancellationToken ct)
     {
         try
         {
@@ -153,7 +132,7 @@ internal static class ApiImageStore
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
-            return new Dictionary<string, ImageStorePackage>();
+            return null;
         }
     }
 
@@ -166,7 +145,7 @@ internal static class ApiImageStore
         var ct = context.RequestAborted;
         if (s.ReadOnly)
         {
-            throw new ActionException("This context is read-only.", StatusCodes.Status403Forbidden);
+            throw SfxException.Refused("This context is read-only.");
         }
         if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
         {
@@ -176,7 +155,7 @@ internal static class ApiImageStore
             || !media.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase)
             || HeaderUtilities.RemoveQuotes(media.Boundary).Value is not { Length: > 0 } boundary)
         {
-            throw new ActionException("Send the package as multipart/form-data.", StatusCodes.Status415UnsupportedMediaType);
+            throw SfxException.Unsupported("Send the package as multipart/form-data.");
         }
 
         var temp = Directory.CreateTempSubdirectory("sfx-upload-").FullName;
@@ -192,24 +171,28 @@ internal static class ApiImageStore
             var storePath = StorePath(fields.GetValueOrDefault("storePath"), package.StorePath);
             if (provision)
             {
-                var existing = await s.Inspector.GetApplicationTypeVersionsAsync(package.TypeName, ct);
-                if (existing.FirstOrDefault(t => t.Version == package.TypeVersion) is { } type)
-                {
-                    throw new ActionException(
-                        $"{package.TypeName} {package.TypeVersion} is already {(type.Status == Microsoft.ServiceFabric.Common.ApplicationTypeStatus.Provisioning ? "being provisioned" : "provisioned")}. " +
-                        "Unprovision it first, or give the package a new version.",
-                        StatusCodes.Status409Conflict);
-                }
+                await PackageUploads.RefuseProvisionedAsync(s, package.TypeName, package.TypeVersion, ct);
             }
 
             var title = $"Upload {package.TypeName} {package.TypeVersion} to {storePath}" + (provision ? " and provision it" : "");
-            var id = s.Begin(UploadActionId, title, "Starting the upload.");
-            var logError = s.TryLog(title, "ok");
+            var operation = PackageUploads.Begin(s, storePath, title);
             var (uploading, folder) = (package, temp);
             package = null;
             temp = "";
-            _ = Task.Run(() => RunUploadAsync(s, id, title, uploading, folder, storePath, provision));
-            return new UploadResultDto(id, logError is null ? title : $"{title}. Started, but the action log couldn't be written ({logError})");
+            _ = Task.Run(() => PackageUploads.RunAsync(
+                s,
+                operation,
+                uploading.Folder,
+                storePath,
+                provision ? (uploading.TypeName, uploading.TypeVersion) : null,
+                () =>
+                {
+                    uploading.Dispose();
+                    TryDelete(folder);
+                }));
+            return new UploadResultDto(
+                operation.Id,
+                operation.LogError is { } why ? $"{title}. Started, but the action log couldn't be written ({why})" : title);
         }
         finally
         {
@@ -258,11 +241,11 @@ internal static class ApiImageStore
             var destination = Path.GetFullPath(Path.Combine(root, relative));
             if (!destination.StartsWith(root, StringComparison.Ordinal))
             {
-                throw new ActionException($"'{fileName}' isn't a path inside the package.");
+                throw SfxException.Invalid($"'{fileName}' isn't a path inside the package.");
             }
             if (File.Exists(destination) || Directory.Exists(destination) || saved.Any(p => relative.StartsWith(p + "/", StringComparison.Ordinal)))
             {
-                throw new ActionException($"'{relative}' is in the upload twice.");
+                throw SfxException.Invalid($"'{relative}' is in the upload twice.");
             }
             try
             {
@@ -272,7 +255,7 @@ internal static class ApiImageStore
             }
             catch (IOException ex) when (!ct.IsCancellationRequested)
             {
-                throw new ActionException($"Couldn't receive '{relative}': {ex.Message}", StatusCodes.Status500InternalServerError);
+                throw SfxException.Failed($"Couldn't receive '{relative}': {ex.Message}");
             }
             saved.Add(relative);
         }
@@ -284,7 +267,7 @@ internal static class ApiImageStore
     {
         if (saved.Count == 0)
         {
-            throw new ActionException("Choose a package to upload: a package folder, or an .sfpkg or .zip file.");
+            throw SfxException.Invalid("Choose a package to upload: a package folder, or an .sfpkg or .zip file.");
         }
         string local, shown;
         if (saved.Count == 1 && PackageUpload.IsArchive(saved[0]))
@@ -303,83 +286,14 @@ internal static class ApiImageStore
             return LocalPackage.Open(local);
         }
         // Core names the folder it was given, which here is a temporary one: name what was uploaded instead.
-        catch (RefusedException ex)
+        catch (SfxException ex)
         {
-            throw new ActionException(ex.Message.Replace(local, shown).Replace(files, "the upload"));
+            throw SfxException.Invalid(ex.Message.Replace(local, shown).Replace(files, "the upload"));
         }
     }
 
-    /// <summary>As given, or the package's own "{type}_{version}".</summary>
-    internal static string StorePath(string? given, string fallback)
-    {
-        if (string.IsNullOrWhiteSpace(given))
-        {
-            return fallback;
-        }
-        var path = ImageStore.Normalize(given).Replace('\\', '/');
-        if (path.Length == 0 || path.Split('/').Any(part => part.Trim() is "" or "." or ".."))
-        {
-            throw new ActionException($"'{given.Trim()}' isn't a path in the image store: it can't have empty, '.' or '..' parts.");
-        }
-        if (ImageStore.IsReserved(path))
-        {
-            throw new ActionException($"{path.Split('/')[0]} is reserved for the cluster's own copies; upload somewhere else.");
-        }
-        return path;
-    }
-
-    private static async Task RunUploadAsync(UiSession s, string id, string title, LocalPackage package, string temp, string storePath, bool provision)
-    {
-        var (name, version) = (package.TypeName, package.TypeVersion);
-        using var timeout = new CancellationTokenSource(UploadTimeout);
-        try
-        {
-            await s.ImageStore.UploadFolderAsync(
-                package.Folder,
-                storePath,
-                new Reporter(p => s.Progress(id, "Uploading " + PackageUpload.Progress(p), p.Fraction)),
-                timeout.Token);
-        }
-        catch (Exception ex)
-        {
-            s.Finish(id, title, SettleChecks.Failed, Failure("The upload failed", ex));
-            return;
-        }
-        finally
-        {
-            package.Dispose();
-            TryDelete(temp);
-        }
-
-        if (!provision)
-        {
-            s.Finish(id, title, SettleChecks.Done, $"Uploaded to {storePath}.");
-            return;
-        }
-        s.Progress(id, $"Provisioning {name} {version}.", null);
-        try
-        {
-            await s.Lifecycle.ProvisionAsync(storePath, timeout.Token);
-        }
-        catch (Exception ex)
-        {
-            s.Finish(id, title, SettleChecks.Failed, Failure($"Uploaded to {storePath}, but provisioning failed", ex));
-            return;
-        }
-        var started = DateTime.UtcNow;
-        await s.WatchAsync(id, title, async ct => SettleChecks.TypeProvisioned(
-            (await s.Queries.GetApplicationTypesAsync(ct)).FirstOrDefault(t => t.Name == name && t.Version == version),
-            name,
-            version,
-            DateTime.UtcNow - started));
-    }
-
-    private static string Failure(string what, Exception ex) => ex switch
-    {
-        RefusedException refused => refused.Message,
-        OperationCanceledException => $"{what}: it took longer than {UploadTimeout.TotalHours:0} hours.",
-        _ => $"{what}: {ex.GetBaseException().Message.TrimEnd('.')}.",
-    };
+    /// <summary>As given, or the package's own "{type}_{version}"; refused where an upload can't go.</summary>
+    internal static string StorePath(string? given, string fallback) => ImageStore.UploadPath(string.IsNullOrWhiteSpace(given) ? fallback : given);
 
     private static void TryDelete(string folder)
     {
@@ -393,29 +307,6 @@ internal static class ApiImageStore
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Left in the temporary folder, which the OS clears.
-        }
-    }
-
-    /// <summary>Reports on the uploading thread, never going backwards (files upload in parallel).</summary>
-    private sealed class Reporter(Action<UploadProgress> report) : IProgress<UploadProgress>
-    {
-        private readonly Lock _lock = new();
-        private UploadProgress? _last;
-
-        public void Report(UploadProgress value)
-        {
-            lock (_lock)
-            {
-                var next = _last is { } last
-                    ? value with { FilesDone = Math.Max(value.FilesDone, last.FilesDone), BytesDone = Math.Max(value.BytesDone, last.BytesDone) }
-                    : value;
-                if (next == _last)
-                {
-                    return;
-                }
-                _last = next;
-                report(next);
-            }
         }
     }
 }

@@ -125,18 +125,36 @@ public static class ClusterSettings
         XDocument.Parse(manifest).Root?.Attribute("Version")?.Value is { Length: > 0 } version ? version : null;
 }
 
-public sealed record ActionLogEntry(DateTimeOffset Time, string User, string Context, string Endpoint, string Action, string Outcome)
+/// <param name="Via">Which front end made the change, when it says: "sfx cli".</param>
+public sealed record ActionLogEntry(DateTimeOffset Time, string User, string Context, string Endpoint, string Action, string Outcome, string? Via = null)
 {
-    /// <summary>"ok" when an action ran; "done" when the browser saw the cluster finish what it asked for.</summary>
-    public bool Succeeded => Outcome is "ok" or "done";
+    /// <summary>The outcome of a change sfx stopped following before the cluster was done with it.</summary>
+    public const string StoppedWatching = "still running when sfx stopped watching";
+
+    /// <summary>
+    /// "ok" when an action ran ("ok") or sfx saw the cluster finish it ("done"); "unknown" when sfx stopped watching
+    /// before that; else "failed".
+    /// </summary>
+    public string Result => Outcome switch
+    {
+        "ok" or "done" => "ok",
+        StoppedWatching => "unknown",
+        _ => "failed",
+    };
 }
 
 /// <summary>Appends one line per action taken to a file, so there's a record of what was changed, where and when.</summary>
-public sealed class ActionLog(string path)
+/// <param name="via">
+/// Marks each line with the front end that wrote it, after the user: <c>mirco (sfx cli)</c>. The UIs leave it out. Lines keep
+/// their six fields, so versions that don't know the mark read it as part of the user.
+/// </param>
+public sealed class ActionLog(string path, string? via = null)
 {
     private const string TimeFormat = "yyyy-MM-ddTHH:mm:sszzz";
 
     public string Path => path;
+
+    public string? Via => via;
 
     public ActionLogEntry Append(string context, string endpoint, string action, string outcome)
     {
@@ -144,18 +162,22 @@ public sealed class ActionLog(string path)
         var now = DateTimeOffset.Now;
         // The file keeps whole seconds; the entry matches what a later read returns.
         var time = new DateTimeOffset(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, now.Offset);
-        var entry = new ActionLogEntry(time, Environment.UserName, context, endpoint, action, outcome.ReplaceLineEndings(" "));
-        var line = string.Join(
-            '\t',
+        var entry = new ActionLogEntry(time, Field(Environment.UserName), Field(context), Field(endpoint), Field(action), Field(outcome), via);
+        string[] fields =
+        [
             entry.Time.ToString(TimeFormat, CultureInfo.InvariantCulture),
-            entry.User,
+            via is null ? entry.User : $"{entry.User} ({via})",
             entry.Context,
             entry.Endpoint,
             entry.Action,
-            entry.Outcome);
-        File.AppendAllText(path, line + Environment.NewLine);
+            entry.Outcome,
+        ];
+        File.AppendAllText(path, string.Join('\t', fields) + Environment.NewLine);
         return entry;
     }
+
+    /// <summary>One field as one line can hold it: a tab or line break (in a folder's name, say) would split the record.</summary>
+    private static string Field(string value) => value.ReplaceLineEndings(" ").Replace('\t', ' ');
 
     /// <summary>The last <paramref name="count"/> entries, oldest first; lines that don't parse are skipped.</summary>
     public IReadOnlyList<ActionLogEntry> ReadLast(int count = 1000)
@@ -184,9 +206,17 @@ public sealed class ActionLog(string path)
     private static ActionLogEntry? Parse(string line)
     {
         var fields = line.Split('\t');
-        return fields.Length == 6
-            && DateTimeOffset.TryParseExact(fields[0], TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)
-            ? new ActionLogEntry(time, fields[1], fields[2], fields[3], fields[4], fields[5])
-            : null;
+        if (fields.Length != 6 || !DateTimeOffset.TryParseExact(fields[0], TimeFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
+        {
+            return null;
+        }
+        var (user, via) = UserAndVia(fields[1]);
+        return new ActionLogEntry(time, user, fields[2], fields[3], fields[4], fields[5], via);
     }
+
+    /// <summary><c>mirco (sfx cli)</c> as the user and the front end.</summary>
+    private static (string User, string? Via) UserAndVia(string field) =>
+        field.LastIndexOf(" (", StringComparison.Ordinal) is var open and > 0 && field.EndsWith(')')
+            ? (field[..open], field[(open + 2)..^1])
+            : (field, null);
 }

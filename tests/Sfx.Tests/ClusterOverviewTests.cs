@@ -208,11 +208,11 @@ public class CoreClusterUpgradeTests
         var cluster = Cluster(AzureManifest);
         var upgrades = new ClusterUpgrades(cluster.Client);
 
-        var ex = await Assert.ThrowsAsync<RefusedException>(() => upgrades.StartAsync("10.1", null, UpgradePlan.MonitoredRollback, null, default));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => upgrades.StartAsync("10.1", null, UpgradePlan.MonitoredRollback, null, default));
         Assert.Equal(ClusterUpgrades.AzureManagedNote, ex.Message);
-        Assert.True(ex.Conflict);
-        await Assert.ThrowsAsync<RefusedException>(() => upgrades.ProvisionAsync("code.cab", null, default));
-        await Assert.ThrowsAsync<RefusedException>(() => upgrades.UnprovisionAsync("10.0", null, default));
+        Assert.Equal(ErrorKind.Conflict, ex.Kind);
+        await Assert.ThrowsAsync<SfxException>(() => upgrades.ProvisionAsync("code.cab", null, default));
+        await Assert.ThrowsAsync<SfxException>(() => upgrades.UnprovisionAsync("10.0", null, default));
         Assert.Empty(cluster.CallsTo("StartClusterUpgradeAsync"));
         Assert.Single(cluster.CallsTo("GetClusterManifestAsync"));
     }
@@ -222,10 +222,10 @@ public class CoreClusterUpgradeTests
     {
         var upgrades = new ClusterUpgrades(Cluster(OwnManifest).Client);
 
-        var ex = await Assert.ThrowsAsync<RefusedException>(() => upgrades.StartAsync("11.0", null, UpgradePlan.MonitoredRollback, null, default));
+        var ex = await Assert.ThrowsAsync<SfxException>(() => upgrades.StartAsync("11.0", null, UpgradePlan.MonitoredRollback, null, default));
 
         Assert.Equal("Code version 11.0 isn't provisioned in this cluster.", ex.Message);
-        Assert.True(ex.Conflict);
+        Assert.Equal(ErrorKind.Conflict, ex.Kind);
     }
 
     [Fact]

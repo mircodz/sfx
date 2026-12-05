@@ -1,62 +1,50 @@
+using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text;
 using Cellar.Terminal;
 using Cellar.Widgets;
 using Microsoft.ServiceFabric.Common;
+using Microsoft.ServiceFabric.Common.Exceptions;
 using Sfx.Core;
+using Sfx.Core.Actions;
 using Sfx.Core.Auth;
 using Sfx.Tui;
 
 namespace Sfx.Tests;
 
-/// <summary>Records what actions ask the screen to do, instead of showing dialogs.</summary>
-internal sealed class FakeHost : IActionHost
+/// <summary>Records what pages ask the screen to do; offers what the catalogue offers on its session.</summary>
+internal sealed class FakeHost(ActionSession session) : IActionHost
 {
-    public List<Operation> Operations { get; } = [];
-    public List<(string Title, IReadOnlyList<Choice> Choices)> Picks { get; } = [];
-    public List<(string Label, string Initial, Func<string, string?>? Validate, Action<string> Submit)> Asks { get; } = [];
-    public List<(string Title, IReadOnlyList<Operation> Operations, string? Note)> Batches { get; } = [];
-    public List<(string Title, IReadOnlyList<FormField> Fields, Func<IReadOnlyList<FormField>, Operation> Review)> Edits { get; } = [];
-    public bool ReadOnly { get; set; }
-    public bool Power { get; set; }
-
-    public void Run(Operation operation) => Operations.Add(operation);
-
-    public void Batch(string title, Action queue, string? note = null, Action? started = null)
+    public FakeHost(bool readOnly = false)
+        : this(new FakeCluster().Session(readOnly))
     {
-        var before = Operations.Count;
-        queue();
-        Batches.Add((title, Operations.Skip(before).ToList(), note));
-        started?.Invoke();
     }
 
-    public void Pick(string title, Func<CancellationToken, Task<IReadOnlyList<Choice>>> load) =>
-        Picks.Add((title, load(CancellationToken.None).GetAwaiter().GetResult()));
-
-    public void Ask(string label, string initial, Func<string, string?>? validate, Action<string> submit) =>
-        Asks.Add((label, initial, validate, submit));
-
-    public List<bool> EditUnchanged { get; } = [];
+    public ActionSession Session => session;
+    public bool Power { get; set; }
+    public List<(ActionDef Action, Args Target)> Acts { get; } = [];
+    public List<(ActionDef Action, IReadOnlyList<Args> Targets, string? Note)> Batches { get; } = [];
+    public List<(string Local, string Folder)> Uploads { get; } = [];
+    public List<Args> Upgrades { get; } = [];
+    public List<(string Title, IReadOnlyList<Choice> Choices)> Picks { get; } = [];
     public List<(string Title, IReadOnlyList<IResourceView> Pages, bool Replace)> Opens { get; } = [];
     public List<string> Warnings { get; } = [];
     public List<string> Errors { get; } = [];
     public List<string> Commands { get; } = [];
 
-    public void Edit(
-        string title,
-        Func<CancellationToken, Task<IReadOnlyList<FormField>>> load,
-        Func<IReadOnlyList<FormField>, Operation> review,
-        bool unchanged = false)
+    public bool Offers(ActionDef action, Args target) => (!action.Power || Power) && Catalogue.Offered(session, action.Kind, target).Contains(action);
+
+    public void Act(ActionDef action, Args target) => Acts.Add((action, target));
+
+    public void UpgradeToNewest(ActionDef action, Args application) => Upgrades.Add(application);
+
+    public void ActOnAll(ActionDef action, IReadOnlyList<Args> targets, string? note, Action started)
     {
-        try
-        {
-            Edits.Add((title, load(CancellationToken.None).GetAwaiter().GetResult(), review));
-            EditUnchanged.Add(unchanged);
-        }
-        catch (Exception ex)
-        {
-            Errors.Add($"{title}: {ex.GetBaseException().Message}");
-        }
+        Batches.Add((action, targets, note));
+        started();
     }
+
+    public void Upload(string local, string folder) => Uploads.Add((local, folder));
 
     /// <summary>Loads right away, as the screen would off the UI thread; a failure is recorded as an error.</summary>
     public void Load<T>(string title, Func<CancellationToken, Task<T>> load, Action<T> then)
@@ -74,22 +62,23 @@ internal sealed class FakeHost : IActionHost
         then(value);
     }
 
+    public void Pick(string title, Func<CancellationToken, Task<IReadOnlyList<Choice>>> load) => Load(title, load, choices => Picks.Add((title, choices)));
+
     public void Open(string title, Func<CancellationToken, Task<IReadOnlyList<IResourceView>>> load, bool replace = false) =>
         Load(title, load, pages => Opens.Add((title, pages, replace)));
 
     public void Warn(string message) => Warnings.Add(message);
 
     public void Command(string text) => Commands.Add(text);
-
-    public bool Allows(ActionRisk risk, bool power) => (risk == ActionRisk.None || !ReadOnly) && (!power || Power);
 }
 
-public class EntityActionTests
+/// <summary>Each page offers the catalogue's actions on its rows, on the targets the browser builds.</summary>
+public class CatalogueMenuTests
 {
     private readonly FakeHost _host = new();
     private readonly Views _views;
 
-    public EntityActionTests() => _views = new Views(new ClusterQueries(null!), _host);
+    public CatalogueMenuTests() => _views = new Views(_host.Session, _host);
 
     private static NodeRow Node(string status) => new("_Node_1", "host", "NodeType0", status, HealthState.Ok, "1", "fd:/1", false, "10.0", null);
 
@@ -97,200 +86,510 @@ public class EntityActionTests
 
     private static readonly PartitionRow Partition = new(PartitionId.Parse(Guid.NewGuid().ToString()), "Stateful", "Singleton", "Ready", HealthState.Ok, "3/2");
 
-    private static IEnumerable<string> Titles<T>(IEnumerable<EntityAction<T>> actions, T subject) =>
-        actions.Where(a => a.Applies(subject)).Select(a => a.Title);
+    private static readonly ApplicationRow App = new("App", "fabric:/App", "AppType", "1.0", "Ready", HealthState.Ok);
+
+    private static List<string> Offered<T>(IEnumerable<EntityAction<T>> actions, T subject) =>
+        actions.Where(a => a.Applies(subject)).Select(a => a.Id).ToList();
 
     [Fact]
     public void Node_actions_follow_the_node_status()
     {
-        var up = Titles(_views.NodeActions(), Node("Up")).ToList();
-        Assert.Contains("Restart node", up);
-        Assert.Contains("Deactivate node (pause, restart, remove data)", up);
-        Assert.DoesNotContain("Activate node", up);
-        Assert.DoesNotContain("Remove node state", up);
+        var up = Offered(_views.NodeActions(), Node("Up"));
+        Assert.Contains("node.restart", up);
+        Assert.Contains("node.deactivate", up);
+        Assert.Contains("node.remove-data", up);
+        Assert.DoesNotContain("node.activate", up);
+        Assert.DoesNotContain("node.remove-state", up);
 
-        var disabled = Titles(_views.NodeActions(), Node("Disabled")).ToList();
-        Assert.Contains("Activate node", disabled);
-        Assert.DoesNotContain("Restart node", disabled);
+        var disabled = Offered(_views.NodeActions(), Node("Disabled"));
+        Assert.Contains("node.activate", disabled);
+        Assert.DoesNotContain("node.restart", disabled);
 
-        Assert.Contains("Remove node state", Titles(_views.NodeActions(), Node("Down")));
+        Assert.DoesNotContain("node.remove-state", Offered(_views.NodeActions(), Node("Down")));
+        _host.Power = true;
+        Assert.Contains("node.remove-state", Offered(_views.NodeActions(), Node("Down")));
     }
 
     [Fact]
     public void Stateless_instances_move_and_remove_but_do_not_restart()
     {
         var instance = new ReplicaRow("132", "_Node_1", "Instance", "Ready", HealthState.Ok, "addr");
-        var titles = Titles(_views.ReplicaActions(Service("Stateless"), Partition), instance).ToList();
+        var offered = Offered(_views.ReplicaActions(Service("Stateless"), Partition), instance);
 
-        Assert.DoesNotContain("Restart replica", titles);
-        Assert.Contains("Remove replica", titles);
-        Assert.Contains("Move replica to another node", titles);
+        Assert.DoesNotContain("replica.restart", offered);
+        Assert.Contains("replica.remove", offered);
+        Assert.Contains("replica.move", offered);
     }
 
     [Fact]
-    public void Removing_a_replica_asks_to_type_its_id()
+    public void Removing_a_replica_runs_on_the_browser_s_target_and_asks_to_type_its_id()
     {
         var primary = new ReplicaRow("131", "_Node_2", "Primary", "Ready", HealthState.Ok, "addr");
-        var remove = _views.ReplicaActions(Service("Stateful"), Partition).Single(a => a.Title == "Remove replica");
 
-        remove.Run(primary);
+        _views.ReplicaActions(Service("Stateful"), Partition).Single(a => a.Id == "replica.remove").Run(primary);
 
-        var operation = Assert.Single(_host.Operations);
-        Assert.Equal(ActionRisk.Destructive, operation.Risk);
-        Assert.Equal("131", operation.Target);
-        Assert.Equal("Remove primary replica 131 from _Node_2", operation.Title);
-    }
-
-    [Fact]
-    public void Deactivating_offers_each_intent_and_remove_data_is_destructive()
-    {
-        var deactivate = _views.NodeActions().Single(a => a.Title.StartsWith("Deactivate", StringComparison.Ordinal));
-
-        deactivate.Run(Node("Up"));
-        var (_, choices) = Assert.Single(_host.Picks);
-        Assert.Equal(["Pause", "Restart", "Remove data"], choices.Select(c => c.Title));
-
-        choices[2].Pick();
-        Assert.Equal(ActionRisk.Destructive, Assert.Single(_host.Operations).Risk);
+        var (action, target) = Assert.Single(_host.Acts);
+        Assert.Equal(new Args(Targets.Replica(Partition.Id.ToString(), primary, "App~Svc", "Stateful")).Values, target.Values);
+        Assert.Equal(Risk.Destructive, action.Risk);
+        Assert.Equal("131", action.ConfirmText!(target));
+        Assert.Equal("Remove primary replica 131 from _Node_2", action.Describe(target, new Args(new Dictionary<string, string>())));
     }
 
     [Fact]
     public void System_application_and_its_services_cannot_be_deleted()
     {
-        var system = new ApplicationRow(ClusterQueries.SystemApplicationId, "fabric:/System", "System", "", "Ready", HealthState.Ok);
-        var user = system with { Id = "App", Name = "fabric:/App" };
+        _host.Power = true;
+        var system = App with { Id = ClusterQueries.SystemApplicationId, Name = "fabric:/System" };
 
-        Assert.Empty(Titles(_views.ApplicationActions(), system));
-        Assert.Contains("Delete application", Titles(_views.ApplicationActions(), user));
-        Assert.DoesNotContain("Delete service", Titles(_views.ServiceActions(system), Service("Stateful")));
+        Assert.Empty(Offered(_views.ApplicationActions(), system));
+        Assert.Contains("application.delete", Offered(_views.ApplicationActions(), App));
+        Assert.DoesNotContain("service.delete", Offered(_views.ServiceActions(system), Service("Stateful")));
+        Assert.Contains("service.delete", Offered(_views.ServiceActions(App), Service("Stateful")));
     }
 
     [Fact]
     public void Every_quorum_loss_recovery_is_a_power_action_confirmed_by_typing_its_target()
     {
-        var app = new ApplicationRow("App", "fabric:/App", "AppType", "1.0", "Ready", HealthState.Ok);
+        _host.Power = true;
         var service = Service("Stateful");
-        static bool Recovery(string title) => title.StartsWith("Recover", StringComparison.Ordinal);
-        List<(ActionRisk, bool)> recoveries =
+        List<string> recoveries =
         [
-            .. _views.ServiceActions(app).Where(a => Recovery(a.Title)).Select(a => (a.Risk, a.Power)),
-            .. _views.PartitionActions(service).Where(a => Recovery(a.Title)).Select(a => (a.Risk, a.Power)),
-            .. _views.ClusterActions().Where(a => Recovery(a.Title)).Select(a => (a.Risk, a.Power)),
+            .. Offered(_views.ServiceActions(App), service),
+            .. Offered(_views.PartitionActions(service), Partition),
+            .. Offered(_views.ClusterActions(), "dev"),
         ];
+        var definitions = recoveries.Where(id => id.Contains(".recover", StringComparison.Ordinal)).Select(id => Catalogue.Find(id)!).ToList();
 
-        Assert.Equal(4, recoveries.Count);
-        Assert.All(recoveries, recovery => Assert.Equal((ActionRisk.Destructive, true), recovery));
+        Assert.Equal(4, definitions.Count);
+        Assert.All(definitions, d => Assert.Equal((Risk.Destructive, true), (d.Risk, d.Power)));
 
-        _views.ServiceActions(app).Single(a => a.Title == "Recover the service's partitions").Run(service);
-        var operation = Assert.Single(_host.Operations);
-        Assert.Equal(ActionRisk.Destructive, operation.Risk);
-        Assert.Equal(service.Name, operation.Target);
+        _views.ServiceActions(App).Single(a => a.Id == "service.recover").Run(service);
+        var (action, target) = Assert.Single(_host.Acts);
+        Assert.Equal(service.Name, action.ConfirmText!(target));
     }
 
     [Fact]
-    public void Power_actions_are_marked_and_bound_keys_stay_consistent()
+    public void Restart_has_the_same_key_on_every_entity_and_the_rest_a_command()
     {
         var replica = _views.ReplicaActions(Service("Stateful"), Partition);
         var node = _views.NodeActions();
 
-        Assert.True(replica.Single(a => a.Title == "Force-remove replica").Power);
-        Assert.True(node.Single(a => a.Title == "Remove node state").Power);
-        // ctrl+r restarts on every entity that can restart.
-        Assert.Equal(KeySequence.Parse("ctrl+r"), replica.Single(a => a.Title == "Restart replica").Keys![0]);
-        Assert.Equal(KeySequence.Parse("ctrl+r"), node.Single(a => a.Title == "Restart node").Keys![0]);
+        Assert.Equal(KeySequence.Parse("ctrl+r"), replica.Single(a => a.Id == "replica.restart").Keys[0]);
+        Assert.Equal(KeySequence.Parse("ctrl+r"), node.Single(a => a.Id == "node.restart").Keys[0]);
+        Assert.Equal(["remove-force"], replica.Single(a => a.Id == "replica.force-remove").Commands);
+        Assert.Equal(["stop"], node.Single(a => a.Id == "node.stop").Commands);
+    }
+
+    [Fact]
+    public void A_read_only_session_offers_nothing()
+    {
+        var host = new FakeHost(readOnly: true) { Power = true };
+        var views = new Views(host.Session, host);
+
+        Assert.Empty(Offered(views.NodeActions(), Node("Up")));
+        Assert.Empty(Offered(views.ServiceActions(App), Service("Stateful")));
     }
 }
 
-public class ConfirmDialogTests
+/// <summary>Asking, confirming and running a catalogue action on the screen, as typed.</summary>
+public sealed class ActionFlowTests
 {
-    private static KeyEvent Key(char c, KeyModifiers modifiers = KeyModifiers.None) => new(Cellar.Terminal.Key.Char, new Rune(c), modifiers);
+    private static readonly ServiceRow Stateful = new("App~Svc", "fabric:/App/Svc", "SvcType", "Stateful", "Active", HealthState.Ok);
 
-    private static readonly KeyEvent Enter = new(Cellar.Terminal.Key.Enter, default, KeyModifiers.None);
+    private static readonly ApplicationRow App = new("App", "fabric:/App", "AppType", "1.0", "Ready", HealthState.Ok);
 
-    private static Operation Op(ActionRisk risk, params OperationOption[] options) =>
-        new("Remove replica 131", "131", risk, (_, _) => Task.CompletedTask, Options: options);
+    private static readonly PartitionRow Partition = new(PartitionId.Parse(Guid.NewGuid().ToString()), "Stateful", "Singleton", "Ready", HealthState.Ok, "3/2");
 
-    private static (ConfirmDialog Dialog, List<ConfirmResult> Results) Dialog(ConfirmDialog dialog)
+    private static readonly ReplicaRow Secondary = new("2", "_Node_1", "ActiveSecondary", "Ready", HealthState.Ok, "addr");
+
+    private static NodeRow Node(string name, string status = "Up") => new(name, "host", "NodeType0", status, HealthState.Ok, "1", "fd:/1", false, "10.0", null);
+
+    private static NodeInfo NodeInfo(string name, NodeStatus status = NodeStatus.Up) =>
+        new(name: new NodeName(name), ipAddressOrFQDN: "10.0.0.4", type: "NodeType0", nodeStatus: status, upgradeDomain: "0", faultDomain: "fd:/0");
+
+    private static FakeCluster Cluster() => new FakeCluster()
+        .Paged("GetNodeInfoListAsync", NodeInfo("_Node_0"), NodeInfo("_Node_1"))
+        .On("GetNodeInfoAsync", args => NodeInfo(args[0]!.ToString()!));
+
+    private static Task Run<T>(TuiHarness tui, Func<Views, IEnumerable<EntityAction<T>>> actions, string id, T subject) =>
+        tui.Ui(() => actions(tui.Shell.Views).Single(a => a.Id == id).Run(subject));
+
+    [Fact]
+    public void Provisioning_is_offered_on_any_folder_that_may_hold_a_package_not_yet_provisioned()
     {
-        List<ConfirmResult> results = [];
-        dialog.OnResult = results.Add;
-        // Shown, its overlay focuses it.
-        dialog.HasFocus = true;
-        return (dialog, results);
+        using var tui = new TuiHarness(Cluster());
+        var provision = tui.Shell.Views.StoreActions().Single(a => a.Id == "store.provision");
+        static StoreEntry Folder(string path, ImageStorePackage? package = null, bool lookedIn = false) =>
+            new(path, path, true, null, null, null, package, lookedIn);
+        var available = new ApplicationTypeRow("ShopType", "2.0.0", "Available", new Dictionary<string, string>());
+
+        Assert.True(provision.Applies(Folder(@"Apps\ShopType_2.0.0")));
+        Assert.True(provision.Applies(Folder("ShopType_3.0.0", new("ShopType_3.0.0", "ShopType_3.0.0", "ShopType", null, null), lookedIn: true)));
+        Assert.False(provision.Applies(Folder("ShopType_2.0.0", new("ShopType_2.0.0", "ShopType_2.0.0", "ShopType", "2.0.0", available), lookedIn: true)));
+        Assert.False(provision.Applies(Folder("Logs", lookedIn: true)));
+        Assert.False(provision.Applies(Folder(@"Store\ShopType")));
+        Assert.False(provision.Applies(new StoreEntry(@"Apps
+otes.txt", "notes.txt", false, 12, null, null, null, false)));
     }
 
     [Fact]
-    public void Plain_confirmation_runs_on_y_with_the_options_toggled_on()
+    public async Task A_plain_confirmation_runs_on_y_with_the_options_toggled_and_logs_the_outcome()
     {
-        var (dialog, results) = Dialog(Confirmations.For("dev", Op(ActionRisk.Confirm, new OperationOption('i', "ignore constraints"))));
+        var cluster = Cluster()
+            .OnCall("MoveSecondaryReplicaAsync")
+            .Paged<ReplicaInfo>(
+                "GetReplicaInfoListAsync",
+                new StatefulServiceReplicaInfo(
+                    ReplicaStatus.Ready,
+                    HealthState.Ok,
+                    new NodeName("_Node_0"),
+                    "addr",
+                    replicaRole: ReplicaRole.ActiveSecondary,
+                    replicaId: new ReplicaId(7)));
+        using var tui = new TuiHarness(cluster);
 
-        dialog.OnEvent(Key('i'));
-        dialog.OnEvent(Key('y'));
+        await Run(tui, v => v.ReplicaActions(Stateful, Partition), "replica.move", Secondary);
+        await tui.Dialog<CommandPalette>();
+        tui.Type("\r");
+        var dialog = await tui.Dialog<ConfirmDialog>();
+        Assert.Equal("test: Move activesecondary replica 2 from _Node_1 to a node the cluster picks", dialog.Headline);
+        Assert.Equal(ConfirmRisk.Normal, dialog.Risk);
+        tui.Type("i");
+        tui.Type("y");
 
-        var result = Assert.Single(results);
-        Assert.True(result.Confirmed);
-        Assert.Equal(['i'], Confirmations.Chosen(result));
+        await tui.Until(() => cluster.CallsTo("MoveSecondaryReplicaAsync").Count == 1, "the move");
+        var args = cluster.CallsTo("MoveSecondaryReplicaAsync")[0];
+        Assert.Null(args[2]);
+        Assert.Equal(true, args[3]);
+        await tui.Until(() => tui.Log.Length == 2, "the outcome in the log");
+        Assert.EndsWith("\tok", tui.Log[0]);
+        Assert.EndsWith("\tdone", tui.Log[1]);
     }
 
     [Fact]
-    public void Destructive_confirmation_needs_the_exact_target_and_toggles_take_alt()
+    public async Task A_destructive_confirmation_needs_the_exact_name_and_options_take_alt()
     {
-        var (dialog, results) = Dialog(Confirmations.For("dev", Op(ActionRisk.Destructive, new OperationOption('f', "force"))));
+        var cluster = Cluster().OnCall("DeleteServiceAsync");
+        using var tui = new TuiHarness(cluster, power: true);
 
+        await Run(tui, v => v.ServiceActions(App), "service.delete", Stateful);
+        var dialog = await tui.Dialog<ConfirmDialog>();
         Assert.Equal(ConfirmRisk.Destructive, dialog.Risk);
+        Assert.Equal("fabric:/App/Svc", dialog.ConfirmText);
         // y is just a character here, not a yes.
-        dialog.OnEvent(Key('y'));
-        dialog.OnEvent(Enter);
-        Assert.Empty(results);
+        tui.Type("y");
+        tui.Type("\r");
+        tui.Type("\x7f");
+        tui.Type("\u001bf");
+        tui.Type("fabric:/App/Svc");
+        tui.Type("\r");
 
-        dialog.OnEvent(new KeyEvent(Cellar.Terminal.Key.Backspace, default, KeyModifiers.None));
-        dialog.OnEvent(Key('f', KeyModifiers.Alt));
-        foreach (var c in "131")
-        {
-            dialog.OnEvent(Key(c));
-        }
-        dialog.OnEvent(Enter);
-
-        var result = Assert.Single(results);
-        Assert.True(result.Confirmed);
-        Assert.Equal(['f'], Confirmations.Chosen(result));
+        await tui.Until(() => cluster.CallsTo("DeleteServiceAsync").Count == 1, "the delete");
+        Assert.Equal(["App~Svc", true], cluster.CallsTo("DeleteServiceAsync")[0].Take(2));
     }
 
     [Fact]
-    public void Escape_cancels()
+    public async Task Escape_cancels_and_nothing_is_logged()
     {
-        var (dialog, results) = Dialog(Confirmations.For("dev", Op(ActionRisk.Destructive)));
+        var cluster = Cluster().OnCall("RemoveReplicaAsync");
+        using var tui = new TuiHarness(cluster);
 
-        dialog.OnEvent(new KeyEvent(Cellar.Terminal.Key.Escape, default, KeyModifiers.None));
+        await Run(tui, v => v.ReplicaActions(Stateful, Partition), "replica.remove", Secondary);
+        await tui.Dialog<ConfirmDialog>();
+        tui.Type("\x1b");
 
-        Assert.False(Assert.Single(results).Confirmed);
+        await tui.Until(() => tui.App.TopOverlay is null, "the dialog to close");
+        Assert.Empty(cluster.CallsTo("RemoveReplicaAsync"));
+        Assert.Empty(tui.Log);
     }
 
     [Fact]
-    public void A_batch_lists_its_operations_and_a_destructive_one_asks_to_type_how_many()
+    public async Task A_choice_is_picked_from_a_list_before_the_confirmation()
     {
-        var operations = Enumerable.Range(1, 10)
-            .Select(i => new Operation($"Remove replica {i}", $"{i}", i == 3 ? ActionRisk.Destructive : ActionRisk.Confirm, (_, _) => Task.CompletedTask))
-            .ToList();
+        using var tui = new TuiHarness(Cluster());
 
-        var dialog = Confirmations.ForBatch("dev", "Remove replica: 10 marked rows", operations, "1 marked row is left out: it doesn't apply to it.");
+        await Run(tui, v => v.NodeActions(), "node.deactivate", Node("_Node_1"));
+        await tui.Dialog<CommandPalette>();
+        tui.Type("restart");
+        tui.Type("\r");
+
+        Assert.Equal("test: Deactivate _Node_1 (restart)", (await tui.Dialog<ConfirmDialog>()).Headline);
+    }
+
+    [Fact]
+    public async Task A_number_is_asked_in_the_footer_and_must_be_whole()
+    {
+        using var tui = new TuiHarness(Cluster(), power: true);
+
+        await Run(tui, v => v.NodeActions(), "node.stop", Node("_Node_1"));
+        tui.Type("\x7f\x7f\x7f");
+        tui.Type("ten");
+        tui.Type("\r");
+        tui.Type("\x7f\x7f\x7f");
+        tui.Type("60");
+        tui.Type("\r");
+
+        var dialog = await tui.Dialog<ConfirmDialog>();
+        Assert.Equal("test: Stop _Node_1 for 60s", dialog.Headline);
+        Assert.Equal("_Node_1", dialog.ConfirmText);
+    }
+
+    [Fact]
+    public async Task A_new_plan_is_picked_from_the_others_than_the_one_it_runs()
+    {
+        var report = new UpgradeReport("RollingForwardPending", "Monitored", "2.0.0", "UD2", "", null, "None", "", "", [], "UD1", [], [], "Manual");
+        using var tui = new TuiHarness(Cluster());
+
+        await Run(tui, v => v.UpgradeActions(), "upgrade.change-plan", new UpgradeRow("fabric:/App", "application", "App", "1.0.0", report));
+        var palette = await tui.Dialog<CommandPalette>();
+        tui.Type("stop on failure");
+        await tui.Until(() => palette.Query == "stop on failure", "the query");
+        Assert.Null(await tui.Ui(() => palette.Selected));
+        tui.Type(new string('\x7f', "stop on failure".Length));
+        tui.Type("\r");
+
+        Assert.Equal("test: Switch the upgrade of fabric:/App to monitored, roll back on failure", (await tui.Dialog<ConfirmDialog>()).Headline);
+    }
+
+    [Fact]
+    public async Task Nothing_that_throws_on_the_screen_ends_it()
+    {
+        using var tui = new TuiHarness(Cluster());
+
+        tui.App.Post((Action)(() => throw new InvalidOperationException("boom")));
+
+        await tui.Message("boom");
+        Assert.True(await tui.Ui(() => true));
+    }
+
+    [Fact]
+    public async Task Rolling_back_the_cluster_with_applications_is_refused_and_applications_alone_ask_a_yes()
+    {
+        var report = new UpgradeReport("RollingForwardPending", "Monitored", "2.0.0", "UD2", "", null, "None", "", "", [], "UD1", [], []);
+        UpgradeRow Upgrading(string kind, string name) => new(name, kind, kind == "cluster" ? null : name, "1.0.0", report);
+        using var tui = new TuiHarness(Cluster());
+        var rollback = await tui.Ui(() => tui.Shell.Views.UpgradeActions().Single(a => a.Id == "upgrade.rollback"));
+
+        await tui.Ui(() => rollback.RunAll!([Upgrading("cluster", "cluster"), Upgrading("application", "fabric:/App")], null, () => { }));
+        await tui.Message("that action on the cluster works on its own row, confirmed by typing test");
+
+        await tui.Ui(() => rollback.RunAll!([Upgrading("application", "fabric:/A"), Upgrading("application", "fabric:/B")], null, () => { }));
+        Assert.Equal(ConfirmRisk.Normal, (await tui.Dialog<ConfirmDialog>()).Risk);
+    }
+
+    [Fact]
+    public async Task Marked_rows_are_listed_and_a_destructive_batch_asks_to_type_how_many()
+    {
+        using var tui = new TuiHarness(Cluster());
+        var nodes = Enumerable.Range(1, 10).Select(i => Node($"_Node_{i}")).ToList();
+
+        var restart = await tui.Ui(() => tui.Shell.Views.NodeActions().Single(a => a.Id == "node.restart"));
+        await tui.Ui(() => restart.RunAll!(nodes, "1 marked row is left out: it doesn't apply to it.", () => { }));
+        var dialog = await tui.Dialog<ConfirmDialog>();
         var details = dialog.Details.Select(line => line.PlainText).ToList();
 
+        Assert.Equal("test: Restart node: 10 marked rows", dialog.Headline);
         Assert.Equal(ConfirmRisk.Destructive, dialog.Risk);
         Assert.Equal("10", dialog.ConfirmText);
-        Assert.Equal(Confirmations.Listed + 2, details.Count);
-        Assert.Equal("  Remove replica 1", details[0]);
-        Assert.Equal("  and 2 more", details[Confirmations.Listed]);
+        Assert.Equal(10, details.Count);
+        Assert.Equal("  Restart _Node_1", details[0]);
+        Assert.Equal("  and 2 more", details[8]);
         Assert.Contains("left out", details[^1]);
         Assert.Contains("stop at the first that fails", dialog.Warning);
     }
 
     [Fact]
-    public void A_batch_of_plain_changes_asks_y_or_n()
+    public async Task A_batch_of_plain_changes_runs_each_on_y()
     {
-        var operation = new Operation("Restart node a", "a", ActionRisk.Confirm, (_, _) => Task.CompletedTask);
+        var cluster = Cluster().OnCall("EnableNodeAsync");
+        using var tui = new TuiHarness(cluster);
+        var started = false;
 
-        Assert.Equal(ConfirmRisk.Normal, Confirmations.ForBatch("dev", "Restart node: 2 marked rows", [operation, operation], null).Risk);
+        await tui.Ui(() => tui.Shell.Views.NodeActions().Single(a => a.Id == "node.activate").RunAll!(
+            [Node("_Node_0", "Disabled"), Node("_Node_1", "Disabled")],
+            null,
+            () => started = true));
+        Assert.Equal(ConfirmRisk.Normal, (await tui.Dialog<ConfirmDialog>()).Risk);
+        tui.Type("y");
+
+        await tui.Until(() => cluster.CallsTo("EnableNodeAsync").Count == 2, "both nodes");
+        Assert.True(started);
+    }
+
+    [Fact]
+    public async Task Marked_nodes_restart_one_at_a_time_each_settled_before_the_next()
+    {
+        TuiHarness? tui = null;
+        string[]? logOnSecond = null;
+        var cluster = new FakeCluster()
+            .OnCall("RestartNodeAsync", args => logOnSecond ??= args[0]!.ToString() == "_Node_1" ? tui!.Log : null)
+            .On("GetNodeInfoAsync", args => UpSinceNow(args[0]!.ToString()!));
+        using (tui = new TuiHarness(cluster))
+        {
+            await RestartAll(tui, "_Node_0", "_Node_1");
+
+            var batch = await Finished(tui);
+            Assert.Equal((ActivityState.Succeeded, "2 of 2 done"), (batch.State, batch.Message));
+            Assert.Contains("Restart _Node_0\tdone", string.Join('\n', logOnSecond!), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task A_batch_stops_at_a_change_it_can_no_longer_follow_and_says_it_may_still_be_running()
+    {
+        FakeCluster cluster = null!;
+        cluster = new FakeCluster()
+            .OnCall("RestartNodeAsync")
+            .On("GetNodeInfoAsync", args => cluster.CallsTo("RestartNodeAsync").Count == 0
+                ? UpSinceNow(args[0]!.ToString()!)
+                : throw new ServiceFabricException("… Response Error Code Forbidden"));
+        using var tui = new TuiHarness(cluster);
+
+        await RestartAll(tui, "_Node_0", "_Node_1");
+
+        var batch = await Finished(tui);
+        Assert.Equal(ActivityState.Canceled, batch.State);
+        Assert.Equal("Stopped watching Restart _Node_0; it may still be running (0 of 2 done)", batch.Message);
+        Assert.Single(cluster.CallsTo("RestartNodeAsync"));
+    }
+
+    [Fact]
+    public async Task Resuming_marked_manual_upgrades_moves_on_once_each_is_past_its_domain_not_once_it_completes()
+    {
+        var resumed = new ConcurrentBag<string>();
+        var cluster = new FakeCluster()
+            .OnCall("ResumeApplicationUpgradeAsync", args => resumed.Add(args[0]!.ToString()!))
+            .On("GetApplicationUpgradeAsync", args => resumed.Contains(args[0]!.ToString()!)
+                ? Pending("2", UpgradeDomainState.Completed, UpgradeDomainState.Completed, UpgradeDomainState.Pending)
+                : Pending("1", UpgradeDomainState.Completed, UpgradeDomainState.Pending, UpgradeDomainState.Pending));
+        using var tui = new TuiHarness(cluster);
+        var report = new UpgradeReport("RollingForwardPending", "UnmonitoredManual", "2.0.0", "1", "", null, "None", "", "", [], "", [], []);
+        UpgradeRow Waiting(string app) => new(app, "application", app, "1.0.0", report);
+
+        var resume = await tui.Ui(() => tui.Shell.Views.UpgradeActions().Single(a => a.Id == "upgrade.resume"));
+        await tui.Ui(() => resume.RunAll!([Waiting("fabric:/A"), Waiting("fabric:/B")], null, () => { }));
+        await tui.Dialog<ConfirmDialog>();
+        tui.Type("y");
+
+        var batch = await Finished(tui);
+        Assert.Equal((ActivityState.Succeeded, "2 of 2 done"), (batch.State, batch.Message));
+        Assert.Equal(["fabric:/A", "fabric:/B"], cluster.CallsTo("ResumeApplicationUpgradeAsync").Select(args => args[0]));
+    }
+
+    private static ApplicationUpgradeProgressInfo Pending(string next, params UpgradeDomainState[] domains) => new(
+        upgradeDomains: [.. domains.Select((state, i) => new UpgradeDomainInfo(i.ToString(CultureInfo.InvariantCulture), state))],
+        upgradeState: UpgradeState.RollingForwardPending,
+        nextUpgradeDomain: next);
+
+    private static NodeInfo UpSinceNow(string name) =>
+        new(name: new NodeName(name), nodeStatus: NodeStatus.Up, instanceId: "1", nodeUpTimeInSeconds: "0");
+
+    private static async Task RestartAll(TuiHarness tui, params string[] nodes)
+    {
+        var restart = await tui.Ui(() => tui.Shell.Views.NodeActions().Single(a => a.Id == "node.restart"));
+        await tui.Ui(() => restart.RunAll!(nodes.Select(n => Node(n)).ToList(), null, () => { }));
+        await tui.Dialog<ConfirmDialog>();
+        tui.Type(nodes.Length.ToString(CultureInfo.InvariantCulture));
+        tui.Type("\r");
+    }
+
+    private static async Task<ActivitySnapshot> Finished(TuiHarness tui)
+    {
+        await tui.Until(() => tui.Shell.Activity.Tasks.Snapshot().Any(t => t.State != ActivityState.Running), "the batch to end");
+        return await tui.Ui(() => tui.Shell.Activity.Tasks.Snapshot().Single());
+    }
+
+    [Fact]
+    public async Task An_action_needing_a_row_at_a_time_refuses_marked_rows()
+    {
+        using var tui = new TuiHarness(Cluster());
+
+        await tui.Ui(() => tui.Shell.Views.NodeActions().Single(a => a.Id == "node.deactivate").RunAll!([Node("_Node_0"), Node("_Node_1")], null, () => { }));
+
+        await tui.Message("that action works on one row at a time");
+    }
+
+    [Fact]
+    public async Task A_form_is_reviewed_with_what_changed_and_sent_once_confirmed()
+    {
+        var cluster = Cluster()
+            .On(
+                "GetServiceDescriptionAsync",
+                new StatefulServiceDescription(new ServiceName("fabric:/App/Svc"), "SvcType", new SingletonPartitionSchemeDescription(), 3, 2, true))
+            .OnCall("UpdateServiceAsync");
+        using var tui = new TuiHarness(cluster);
+        await tui.Until(() => tui.Shell.Views.ServiceActions(App).Single(a => a.Id == "service.scale").Applies(Stateful), "the service's counts");
+
+        await Run(tui, v => v.ServiceActions(App), "service.scale", Stateful);
+        var form = await tui.Dialog<FormDialog>();
+        await tui.Ui(() => form.Form.Fields.Single(f => f.Key == "count").Value = "5");
+        tui.Type("\x13");
+
+        var review = await tui.Dialog<ConfirmDialog>();
+        Assert.Equal("test: Scale fabric:/App/Svc to 5 replicas (min 2)", review.Headline);
+        Assert.Equal(["Target replica set size  3 → 5"], review.Details.Select(d => d.PlainText));
+        tui.Type("y");
+        await tui.Until(() => cluster.CallsTo("UpdateServiceAsync").Count == 1, "the update");
+    }
+
+    [Fact]
+    public async Task A_form_the_catalogue_refuses_says_why_and_opens_again_with_what_was_typed()
+    {
+        var cluster = Cluster()
+            .On(
+                "GetServiceDescriptionAsync",
+                new StatefulServiceDescription(new ServiceName("fabric:/App/Svc"), "SvcType", new SingletonPartitionSchemeDescription(), 3, 2, true))
+            .OnCall("UpdateServiceAsync");
+        using var tui = new TuiHarness(cluster);
+        await tui.Until(() => tui.Shell.Views.ServiceActions(App).Single(a => a.Id == "service.scale").Applies(Stateful), "the service's counts");
+
+        await Run(tui, v => v.ServiceActions(App), "service.scale", Stateful);
+        var form = await tui.Dialog<FormDialog>();
+        await tui.Ui(() => form.Form.Fields.Single(f => f.Key == "min").Value = "4");
+        tui.Type("\x13");
+
+        await tui.Message("Min replicas (4) can't be more than target replicas (3).");
+        var again = await tui.Dialog<FormDialog>();
+        Assert.Equal("4", again.Form.Fields.Single(f => f.Key == "min").Value);
+        Assert.Empty(cluster.CallsTo("UpdateServiceAsync"));
+    }
+
+    private static readonly ApplicationRow Application = new("App", "fabric:/App", "AppType", "1.0.0", "Ready", HealthState.Ok);
+
+    [Fact]
+    public async Task Parameters_the_new_version_does_not_define_are_said_to_be_dropped()
+    {
+        var v1 = new ApplicationTypeInfo("AppType", "1.0.0", new Dictionary<string, string> { ["A"] = "1", ["B"] = "2" }, ApplicationTypeStatus.Available);
+        var v2 = new ApplicationTypeInfo("AppType", "2.0.0", new Dictionary<string, string> { ["B"] = "2" }, ApplicationTypeStatus.Available);
+        var current = new Dictionary<string, string> { ["A"] = "x" };
+        var cluster = Cluster()
+            .Paged("GetApplicationTypeInfoListAsync", v1, v2)
+            .Paged("GetApplicationTypeInfoListByNameAsync", v1, v2)
+            .On("GetApplicationInfoAsync", new ApplicationInfo("App", new ApplicationName("fabric:/App"), "AppType", "1.0.0", parameters: current))
+            .Paged<ServiceInfo>("GetServiceInfoListAsync")
+            .On("GetApplicationManifestAsync", new ApplicationTypeManifest("<ApplicationManifest xmlns=\"http://schemas.microsoft.com/2011/01/fabric\" />"));
+        using var tui = new TuiHarness(cluster);
+
+        await Run(tui, v => v.ApplicationActions(), "application.upgrade", Application);
+        var form = await tui.Dialog<FormDialog>();
+        await tui.Ui(() => form.Form.Fields.Single(f => f.Key == "version").Value = "2.0.0");
+        tui.Type("\x13");
+
+        var review = await tui.Dialog<ConfirmDialog>();
+        Assert.Equal("test: Upgrade fabric:/App to 2.0.0 (monitored, roll back on failure)", review.Headline);
+        Assert.Equal("Drops A (not in 2.0.0)", review.Details[^1].PlainText);
+    }
+
+    [Fact]
+    public async Task A_read_only_context_refuses_before_asking_anything()
+    {
+        var cluster = Cluster().OnCall("RemoveReplicaAsync");
+        using var tui = new TuiHarness(cluster, readOnly: true);
+
+        await Run(tui, v => v.ReplicaActions(Stateful, Partition), "replica.remove", Secondary);
+
+        await tui.Message("test is read-only");
+        Assert.Null(await tui.Ui(() => tui.App.TopOverlay));
     }
 }
 

@@ -6,14 +6,6 @@ public sealed partial class UiSession
 {
     private static readonly TimeSpan FolderSizeLifetime = TimeSpan.FromSeconds(60);
 
-    public ImageStore ImageStore => _imageStore ??= new(Queries.Client);
-
-    private ImageStore? _imageStore;
-
-    public ServiceSettings ServiceSettings => _serviceSettings ??= new(Queries.Client);
-
-    private ServiceSettings? _serviceSettings;
-
     private Cached<IReadOnlyList<ImageStorePackage>>? _storePackages;
 
     /// <summary>Top-level folders holding a package; cached because it costs a call per folder.</summary>
@@ -26,7 +18,7 @@ public sealed partial class UiSession
     private readonly Lock _sizesLock = new();
     private readonly Dictionary<string, (DateTime At, Task<long?> Load)> _folderSizes = [];
 
-    /// <summary>Null when the cluster can't say; a missing folder is a <see cref="NotFoundException"/> and isn't kept.</summary>
+    /// <summary>Null when the cluster can't say; a missing folder is a not-found <see cref="SfxException"/> and isn't kept.</summary>
     internal Task<long?> GetFolderSizeAsync(string path, CancellationToken cancellationToken)
     {
         var key = ImageStore.Normalize(path);
@@ -47,7 +39,7 @@ public sealed partial class UiSession
                     {
                         return (long?)await ImageStore.GetFolderSizeAsync(key, timeout.Token);
                     }
-                    catch (Exception ex) when (ex is not NotFoundException && !timeout.IsCancellationRequested)
+                    catch (Exception ex) when (ex is not SfxException { Kind: ErrorKind.NotFound } && !timeout.IsCancellationRequested)
                     {
                         return null;
                     }
@@ -107,7 +99,7 @@ public sealed partial class UiSession
             await ImageStore.GetContentAsync(null, timeout.Token);
             return true;
         }
-        catch (RefusedException)
+        catch (SfxException ex) when (ex.Kind is ErrorKind.Conflict)
         {
             return false;
         }

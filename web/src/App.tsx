@@ -24,6 +24,7 @@ import { ImageStore } from "./views/ImageStore";
 import { Contexts } from "./views/Contexts";
 import { SessionContext, useFollowSwitches } from "./lib/session";
 import { OperationsContext, useOperationsPoll } from "./lib/operations";
+import { settledNotice } from "./lib/outcomes";
 import "./views/views.css";
 import { Gallery } from "./gallery/Gallery";
 import { Find } from "./ui/Find";
@@ -60,7 +61,7 @@ function Page({ path }: { path: string[] }) {
     }
 }
 
-type Outcome = { text: string; ok: boolean };
+type Outcome = { text: string; tone: "success" | "danger" | "neutral" };
 
 export function App() {
     const path = usePath();
@@ -76,11 +77,11 @@ export function App() {
         if (folded) localStorage.setItem("sfx-sidebar", "collapsed");
         else localStorage.removeItem("sfx-sidebar");
     };
-    const notify = useCallback((text: string, ok: boolean) => setOutcome({ text, ok }), []);
+    const notify = useCallback((text: string, ok: boolean) => setOutcome({ text, tone: ok ? "success" : "danger" }), []);
     useFollowSwitches(session, bump, notify);
     // When a change actually finishes, say so and reload what's on screen.
     const operations = useOperationsPoll(generation, (op) => {
-        notify(op.state === "done" ? `${op.title}: done.` : `${op.title}: ${op.detail?.replace(/\.$/, "") ?? "failed"}.`, op.state === "done");
+        setOutcome(settledNotice(op));
         bump();
     });
 
@@ -121,8 +122,8 @@ export function App() {
     }, []);
 
     useEffect(() => {
-        // Failures stay until dismissed; outcomes that went well leave on their own.
-        if (!outcome?.ok) return;
+        // Failures stay until dismissed; other outcomes leave on their own.
+        if (!outcome || outcome.tone === "danger") return;
         const id = setTimeout(() => setOutcome(null), 8000);
         return () => clearTimeout(id);
     }, [outcome]);
@@ -139,7 +140,7 @@ export function App() {
                     <div className="main">
                         <div className="main-inner">
                             {outcome && (
-                                <Notice tone={outcome.ok ? "success" : "danger"} onDismiss={() => setOutcome(null)}>
+                                <Notice tone={outcome.tone} onDismiss={() => setOutcome(null)}>
                                     {outcome.text}
                                 </Notice>
                             )}

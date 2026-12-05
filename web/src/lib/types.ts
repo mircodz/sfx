@@ -91,7 +91,7 @@ export interface ActionChoice {
 export interface ActionInput {
     name: string;
     label: string;
-    kind: "number" | "choice" | "flag" | "node" | "version" | "parameters" | "text";
+    kind: "number" | "choice" | "flag" | "node" | "version" | "parameters" | "text" | "seconds" | "percent";
     choices?: ActionChoice[] | null;
     default?: string | null;
 }
@@ -319,7 +319,8 @@ export interface Activity {
     context: string;
     action: string;
     outcome: string;
-    succeeded: boolean;
+    /** "unknown": sfx stopped watching before the cluster was done. */
+    result: "ok" | "failed" | "unknown";
 }
 
 export interface Text {
@@ -350,7 +351,8 @@ export interface Operation {
     actionId: string;
     title: string;
     started: string;
-    state: "running" | "done" | "failed";
+    /** "unknown": sfx stopped watching before the cluster was done. */
+    state: "running" | "done" | "failed" | "unknown";
     detail?: string;
     finished?: string;
     /** 0 to 1 while a package uploads. */

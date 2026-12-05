@@ -87,7 +87,7 @@ public sealed class UiHost(ClusterSession initial, ContextStore store, ClusterCo
     /// <summary>Starts connecting to a saved context; switches once connected.</summary>
     public void Switch(string name)
     {
-        var saved = store.Find(name) ?? throw new ActionException($"No context named '{name}'. Add it with 'sfx context add'.", StatusCodes.Status404NotFound);
+        var saved = store.Find(name) ?? throw SfxException.NotFound($"No context named '{name}'. Add it with 'sfx context add'.");
         var resolved = Resolve(saved);
         var context = resolved.Context;
         Connecting connecting;
@@ -95,7 +95,7 @@ public sealed class UiHost(ClusterSession initial, ContextStore store, ClusterCo
         {
             if (_connecting is { Done: false, Error: null } busy)
             {
-                throw new ActionException($"Still connecting to {busy.Context}. Wait for it, then switch.", StatusCodes.Status409Conflict);
+                throw SfxException.Conflict($"Still connecting to {busy.Context}. Wait for it, then switch.");
             }
             connecting = new Connecting(name);
             _connecting = connecting;
@@ -124,7 +124,7 @@ public sealed class UiHost(ClusterSession initial, ContextStore store, ClusterCo
             {
                 lock (_lock)
                 {
-                    connecting.Error = $"Couldn't connect to {name}: {ex.GetBaseException().Message.TrimEnd('.')}. Still on {_current.Context.Name}.";
+                    connecting.Error = $"Couldn't connect to {name}: {ClusterConnector.Describe(ex).TrimEnd('.')}. Still on {_current.Context.Name}.";
                 }
             }
         });
@@ -159,7 +159,7 @@ public sealed class UiHost(ClusterSession initial, ContextStore store, ClusterCo
         var message = shown is null || shown.Equals(current, StringComparison.OrdinalIgnoreCase)
             ? $"sfx ui reconnected to {current} since this tab loaded it. Reload to continue."
             : $"This tab is on {shown} but sfx ui switched to {current}. Reload to continue.";
-        throw new ActionException(message, StatusCodes.Status409Conflict);
+        throw SfxException.Conflict(message);
     }
 
     /// <summary>Forgets a failed attempt once the browser has shown it.</summary>

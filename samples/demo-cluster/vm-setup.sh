@@ -35,6 +35,21 @@ cat > /etc/systemd/system/servicefabric.service.d/drop-traces.conf <<'EOF'
 ExecStartPre=/bin/sh -c 'rm -rf /home/sfuser/sfdevcluster/data/log/lttng-traces/*'
 EOF
 
+# The dev cluster ignores its trace quota, and the demo's 40 processes write ~1.5 GB of traces an hour: keep the newest 2 GB.
+cat > /usr/local/bin/sfx-trim-traces <<'EOF'
+#!/bin/bash
+cd /home/sfuser/sfdevcluster/data/log/Traces 2>/dev/null || exit 0
+total=0
+for f in $(ls -t); do
+  total=$((total + $(stat -c %s "$f")))
+  [ "$total" -gt $((2 * 1024 * 1024 * 1024)) ] && rm -f "$f"
+done
+exit 0
+EOF
+chmod +x /usr/local/bin/sfx-trim-traces
+printf '[Service]\nType=oneshot\nExecStart=/usr/local/bin/sfx-trim-traces\n' > /etc/systemd/system/sfx-trim-traces.service
+printf '[Timer]\nOnBootSec=5min\nOnUnitActiveSec=5min\n\n[Install]\nWantedBy=timers.target\n' > /etc/systemd/system/sfx-trim-traces.timer
+
 # Shutting down from inside would leave the VM allocated, and billed; deallocating goes through Azure, using the
 # VM's managed identity.
 cat > /usr/local/bin/sfx-expire <<'EOF'
@@ -73,6 +88,7 @@ WantedBy=timers.target
 EOF
 
 systemctl daemon-reload
+systemctl enable --now sfx-trim-traces.timer >/dev/null 2>&1
 systemctl enable sfx-expire.timer >/dev/null 2>&1
 systemctl restart sfx-expire.timer
 echo "VM deallocates in ${EXPIRE_MINUTES} minutes; 'cluster.sh extend' restarts the countdown."

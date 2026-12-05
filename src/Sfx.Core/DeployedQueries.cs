@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.ServiceFabric.Client;
 using Microsoft.ServiceFabric.Common;
+using Microsoft.ServiceFabric.Common.Exceptions;
 
 namespace Sfx.Core;
 
@@ -35,6 +36,20 @@ public sealed record DeployedReplicaRow(
 /// <summary>What's deployed on a node: applications, their service packages, and those packages' code and replicas.</summary>
 public sealed class DeployedQueries(IServiceFabricClient client)
 {
+    // An application that isn't on the node (yet, or any more) answers 204 with no body, which the client can't read:
+    // it finds no token where the list should start. Malformed or cut-off JSON fails differently and still fails.
+    private static async Task<IEnumerable<T>> ListAsync<T>(Task<IEnumerable<T>> call)
+    {
+        try
+        {
+            return await call ?? [];
+        }
+        catch (ServiceFabricException ex) when (ex.InnerException is Newtonsoft.Json.JsonReaderException { Message: "Unexpected JsonToken None." })
+        {
+            return [];
+        }
+    }
+
     public async Task<IReadOnlyList<DeployedApplicationRow>> GetApplicationsAsync(string node, CancellationToken cancellationToken)
     {
         var apps = await ClusterQueries.PageAsync(token => client.Applications.GetDeployedApplicationInfoListAsync(
@@ -53,12 +68,12 @@ public sealed class DeployedQueries(IServiceFabricClient client)
 
     public async Task<IReadOnlyList<DeployedServicePackageRow>> GetServicePackagesAsync(string node, string applicationId, CancellationToken cancellationToken)
     {
-        var packages = await client.ServicePackages.GetDeployedServicePackageInfoListAsync(
+        var packages = await ListAsync(client.ServicePackages.GetDeployedServicePackageInfoListAsync(
             new NodeName(node),
             applicationId,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken));
 
-        return (packages ?? []).Select(p => new DeployedServicePackageRow(
+        return packages.Select(p => new DeployedServicePackageRow(
             p.Name ?? "",
             p.Version ?? "",
             p.Status?.ToString() ?? "",
@@ -71,13 +86,13 @@ public sealed class DeployedQueries(IServiceFabricClient client)
         string serviceManifestName,
         CancellationToken cancellationToken)
     {
-        var packages = await client.CodePackages.GetDeployedCodePackageInfoListAsync(
+        var packages = await ListAsync(client.CodePackages.GetDeployedCodePackageInfoListAsync(
             new NodeName(node),
             applicationId,
             serviceManifestName,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken));
 
-        return (packages ?? []).Select(c =>
+        return packages.Select(c =>
         {
             var main = c.MainEntryPoint;
             var stats = main?.CodePackageEntryPointStatistics;
@@ -103,13 +118,13 @@ public sealed class DeployedQueries(IServiceFabricClient client)
         string? serviceManifestName,
         CancellationToken cancellationToken)
     {
-        var replicas = await client.Replicas.GetDeployedServiceReplicaInfoListAsync(
+        var replicas = await ListAsync(client.Replicas.GetDeployedServiceReplicaInfoListAsync(
             new NodeName(node),
             applicationId,
             serviceManifestName: serviceManifestName,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken));
 
-        return (replicas ?? []).Select(r => new DeployedReplicaRow(
+        return replicas.Select(r => new DeployedReplicaRow(
             r.ServiceName?.ToString() ?? "",
             r.PartitionId,
             r switch
