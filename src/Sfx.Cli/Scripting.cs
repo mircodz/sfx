@@ -107,16 +107,22 @@ public static class Scripting
     /// <summary>A usage error found before the command ran, written as <paramref name="args"/> asks: one line, or JSON for <c>-o json</c>.</summary>
     public static int Fail(IReadOnlyList<string> args, string message, TextWriter error)
     {
-        var json = false;
+        string? output = null;
         try
         {
-            json = CliOptions.Split(args).Options.Output == "json";
+            output = CliOptions.Split(args).Options.Output;
         }
         catch (CliFailure)
         {
             // Then it isn't asking for JSON either.
         }
-        error.WriteLine(json ? Output.JsonError(message) : $"sfx: {message}");
+        return Fail(output, message, error);
+    }
+
+    /// <summary>A usage error found before the command ran, written as the <c>-o</c> already read asks.</summary>
+    public static int Fail(string? output, string message, TextWriter error)
+    {
+        error.WriteLine(output == "json" ? Output.JsonError(message) : $"sfx: {message}");
         return ExitCode.Usage;
     }
 

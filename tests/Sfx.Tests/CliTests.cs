@@ -799,6 +799,25 @@ public sealed class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task Refusing_power_answers_in_json_when_asked_to()
+    {
+        var (cli, rest) = CliOptions.Split(["get", "nodes", "--power", "-o", "json"]);
+        using var error = new StringWriter();
+
+        var code = await SfxHost.RunScriptingAsync(
+            CommandLine.Parse(rest, new HashSet<string>()),
+            cli,
+            () => ContextStore.Load(Path.Combine(_scratch, "config.toml")),
+            new ClusterConnector(BuiltInAuth.Providers),
+            new CliConsole(TextWriter.Null, error, false),
+            default);
+
+        Assert.Equal(2, code);
+        Assert.StartsWith("{", error.ToString());
+        Assert.Contains("--power is for the UIs", error.ToString());
+    }
+
+    [Fact]
     public async Task Checks_the_arguments_before_loading_contexts()
     {
         var (cli, rest) = CliOptions.Split(["get", "nodes", "-o", "yaml"]);

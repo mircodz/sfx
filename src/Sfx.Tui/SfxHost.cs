@@ -153,7 +153,7 @@ public static class SfxHost
         if (options.Power)
         {
             return Task.FromResult(Scripting.Fail(
-                options.Arguments,
+                cli.Output,
                 "--power is for the UIs; scripting commands offer every action and ask before changing anything (--yes in scripts).",
                 console.Error));
         }
