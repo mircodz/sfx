@@ -193,13 +193,13 @@ public sealed partial class Views(ActionSession session, IActionHost host)
 
     private Task<IReadOnlyList<ApplicationRow>> ApplicationsAsync(CancellationToken ct)
     {
-        _serviceTypes.Clear();
+        _serviceTypes.Refresh();
         return session.Queries.GetApplicationsAsync(ct);
     }
 
     private Task<IReadOnlyList<ServiceRow>> ServicesAsync(ApplicationRow app, CancellationToken ct)
     {
-        _descriptions.Clear();
+        _descriptions.Refresh();
         return session.Queries.GetServicesAsync(app.Id, ct);
     }
 

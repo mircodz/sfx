@@ -137,6 +137,7 @@ internal sealed partial class Shell
         if (session == _session)
         {
             _views.StoreChanged();
+            _views.ActionChanged();
             Refresh();
         }
     }

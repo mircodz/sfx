@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Cellar.Terminal;
 using Cellar.Widgets;
 using Microsoft.ServiceFabric.Common;
@@ -48,8 +47,10 @@ public sealed partial class Views
         ["store.provision"] = ["provision-folder"],
     };
 
-    private readonly ConcurrentDictionary<string, Task<ServiceDescription>> _descriptions = new();
-    private readonly ConcurrentDictionary<(string, string), Task<IReadOnlyList<ServiceTypeRow>>> _serviceTypes = new();
+    private readonly Lookups<string, ServiceDescription> _descriptions =
+        new(id => session.Inspector.GetServiceDescriptionAsync(id, CancellationToken.None));
+    private readonly Lookups<(string Name, string Version), IReadOnlyList<ServiceTypeRow>> _serviceTypes =
+        new(type => session.Queries.GetServiceTypesAsync(type.Name, type.Version, CancellationToken.None));
 
     public IReadOnlyList<EntityAction<NodeRow>> NodeActions() => Actions<NodeRow>("node", Targets.Node);
 
@@ -125,26 +126,20 @@ public sealed partial class Views
         return Targets.Cluster(name, managed.IsCompletedSuccessfully ? managed.Result : null);
     }
 
-    /// <summary>With its version's service types, read when first needed after the applications were last listed.</summary>
-    private Dictionary<string, string> ApplicationTarget(ApplicationRow app)
+    /// <summary>Forgets the descriptions and service types read for targets, as an action may have changed them.</summary>
+    public void ActionChanged()
     {
-        Task<IReadOnlyList<ServiceTypeRow>> Load((string Name, string Version) type) =>
-            session.Queries.GetServiceTypesAsync(type.Name, type.Version, CancellationToken.None);
-        return Targets.Application(app, IsSystem(app.Id) ? null : Known(_serviceTypes, (app.TypeName, app.TypeVersion), Load));
+        _descriptions.Forget();
+        _serviceTypes.Forget();
     }
 
-    /// <summary>With counts from its description, read when first needed after the services were last listed.</summary>
-    private Dictionary<string, string> ServiceTarget(ApplicationRow app, ServiceRow service)
-    {
-        Task<ServiceDescription> Load(string id) => session.Inspector.GetServiceDescriptionAsync(id, CancellationToken.None);
-        return Targets.Service(service.Id, app.Id, service.Name, service.Kind, IsSystem(app.Id) ? null : Known(_descriptions, service.Id, Load));
-    }
+    /// <summary>With its version's service types, read again after the applications are listed.</summary>
+    private Dictionary<string, string> ApplicationTarget(ApplicationRow app) =>
+        Targets.Application(app, IsSystem(app.Id) ? null : _serviceTypes.Get((app.TypeName, app.TypeVersion)));
+
+    /// <summary>With counts from its description, read again after the services are listed or an action settles.</summary>
+    private Dictionary<string, string> ServiceTarget(ApplicationRow app, ServiceRow service) =>
+        Targets.Service(service.Id, app.Id, service.Name, service.Kind, IsSystem(app.Id) ? null : _descriptions.Get(service.Id));
 
     private static bool IsSystem(string applicationId) => applicationId == ClusterQueries.SystemApplicationId;
-
-    /// <summary>Null until loaded, or when loading failed.</summary>
-    private static TValue? Known<TKey, TValue>(ConcurrentDictionary<TKey, Task<TValue>> cache, TKey key, Func<TKey, Task<TValue>> load)
-        where TKey : notnull
-        where TValue : class =>
-        cache.GetOrAdd(key, load) is { IsCompletedSuccessfully: true } loaded ? loaded.Result : null;
 }

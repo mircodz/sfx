@@ -115,6 +115,77 @@ public class ActionFormTests
         Assert.True(Scales(app));
         Assert.False(Scales(system));
     }
+
+    [Fact]
+    public async Task A_service_whose_description_could_not_be_read_scales_once_it_can()
+    {
+        var cluster = new FakeCluster().Throws("GetServiceDescriptionAsync", new HttpRequestException("busy"));
+        var host = new FakeHost(cluster.Session());
+        var views = new Views(host.Session, host);
+        var app = new ApplicationRow("App", "fabric:/App", "AppType", "1.0", "Ready", HealthState.Ok);
+        var service = new ServiceRow("App~Svc", "fabric:/App/Svc", "SvcType", "Stateful", "Active", HealthState.Ok);
+        bool Scales() => views.ServiceActions(app).Single(a => a.Id == "service.scale").Applies(service);
+
+        Assert.False(Scales());
+        cluster.On("GetServiceDescriptionAsync", StatefulDescription);
+
+        for (var i = 0; i < 100 && !Scales(); i++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.True(Scales());
+    }
+}
+
+/// <summary>What the browser reads about its targets in the background.</summary>
+public class LookupsTests
+{
+    [Fact]
+    public void A_failed_read_is_tried_again_when_next_asked_for()
+    {
+        var reads = 0;
+        var lookups = new Lookups<string, string>(key => ++reads == 1 ? Task.FromException<string>(new IOException("busy")) : Task.FromResult(key));
+
+        Assert.Null(lookups.Get("a"));
+        Assert.Equal("a", lookups.Get("a"));
+    }
+
+    [Fact]
+    public void A_refresh_answers_with_the_last_value_and_leaves_reads_under_way_alone()
+    {
+        var reads = new List<TaskCompletionSource<string>>();
+        var lookups = new Lookups<string, string>(_ =>
+        {
+            reads.Add(new TaskCompletionSource<string>());
+            return reads[^1].Task;
+        });
+        Assert.Null(lookups.Get("a"));
+        reads[^1].SetResult("old");
+        Assert.Equal("old", lookups.Get("a"));
+
+        lookups.Refresh();
+        Assert.Equal("old", lookups.Get("a"));
+        lookups.Refresh();
+        Assert.Equal("old", lookups.Get("a"));
+        Assert.Equal(2, reads.Count);
+
+        reads[^1].SetResult("new");
+        Assert.Equal("new", lookups.Get("a"));
+    }
+
+    [Fact]
+    public void Forgetting_drops_what_was_read()
+    {
+        var value = "old";
+        var lookups = new Lookups<string, string>(_ => Task.FromResult(value));
+        Assert.Equal("old", lookups.Get("a"));
+
+        value = "new";
+        lookups.Forget();
+
+        Assert.Equal("new", lookups.Get("a"));
+    }
 }
 
 public sealed class CommandHistoryTests : IDisposable
