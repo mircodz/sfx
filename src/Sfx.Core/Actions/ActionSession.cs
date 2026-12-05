@@ -299,9 +299,9 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
                     }
                     running(last = detail);
                 }
-                catch (Exception ex) when (!limit.IsCancellationRequested && ClusterQueries.IsTransient(ex))
+                catch (Exception ex) when (ClusterQueries.IsTransient(ex))
                 {
-                    // A blip talking to the cluster; the next poll asks again.
+                    // A blip talking to the cluster; the next poll asks again, and the delay below ends it once time is up.
                 }
                 await Task.Delay(PollInterval, limit.Token);
             }

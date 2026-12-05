@@ -164,6 +164,28 @@ public sealed class ActionRunnerTests
     }
 
     [Fact]
+    public async Task A_blip_as_time_runs_out_ends_as_timed_out()
+    {
+        var session = Fast(new FakeCluster());
+        using var caller = new CancellationTokenSource();
+        var asked = 0;
+        // The second poll fails just after the time is up, the order Windows' coarse timers can produce.
+        Sfx.Core.Actions.Probe probe = async ct =>
+        {
+            if (++asked == 1)
+            {
+                return (OperationPhase.Running, "Poll 1.");
+            }
+            await Task.Delay(Timeout.Infinite, ct).ContinueWith(_ => { }, TaskScheduler.Default);
+            throw new HttpRequestException("blip");
+        };
+
+        var (phase, detail) = await session.PollAsync(probe, TimeSpan.Zero, TimeSpan.FromMilliseconds(50), _ => { }, caller.Token);
+
+        Assert.Equal((OperationPhase.TimedOut, "Poll 1."), (phase, detail));
+    }
+
+    [Fact]
     public async Task Polling_reports_the_last_detail_on_timeout_and_stops_when_the_caller_cancels()
     {
         var session = Fast(new FakeCluster());
