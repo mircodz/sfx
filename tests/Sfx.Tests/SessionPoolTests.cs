@@ -1,4 +1,5 @@
 using System.Net;
+using Espresso;
 using Microsoft.ServiceFabric.Client.Exceptions;
 using Microsoft.ServiceFabric.Common;
 using Microsoft.ServiceFabric.Common.Exceptions;
@@ -11,9 +12,11 @@ public class SessionPoolTests
 {
     private sealed class Clock : TimeProvider
     {
-        public DateTimeOffset Now { get; set; } = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public TimeSpan Now { get; set; }
 
-        public override DateTimeOffset GetUtcNow() => Now;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Now.Ticks;
     }
 
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
@@ -84,22 +87,20 @@ public class SessionPoolTests
     }
 
     [Fact]
-    public async Task Past_capacity_the_least_recently_used_session_is_disposed()
+    public async Task Past_capacity_one_session_is_disposed_but_never_the_one_in_use()
     {
         for (var i = 0; i <= SessionPool.Capacity; i++)
         {
             await Get($"c{i}");
-            _clock.Now += TimeSpan.FromMinutes(1);
         }
 
-        await Connection(0).Disposed.WaitAsync(Patience);
-        // The rest are kept: switching through them all connects nothing new.
-        for (var i = 1; i <= SessionPool.Capacity; i++)
-        {
-            Assert.True(Get($"c{i}").IsCompletedSuccessfully);
-        }
+        await Task.WhenAny(_gateway.Connections.Select(c => c.Disposed)).WaitAsync(Patience);
+        var kept = Enumerable.Range(0, SessionPool.Capacity + 1).Where(i => !Connection(i).IsDisposed).ToList();
+        Assert.Equal(SessionPool.Capacity, kept.Count);
+        Assert.Contains(SessionPool.Capacity, kept);
+        // The rest are kept: switching through them connects nothing new.
+        Assert.All(kept, i => Assert.True(Get($"c{i}").IsCompletedSuccessfully));
         Assert.Equal(SessionPool.Capacity + 1, _gateway.Connections.Count);
-        Assert.All(_gateway.Connections.Skip(1), c => Assert.False(c.IsDisposed));
     }
 
     [Fact]
@@ -142,16 +143,19 @@ public class SessionPoolTests
     }
 
     [Fact]
-    public async Task A_connect_nobody_waits_for_any_more_stops()
+    public async Task A_connect_nobody_waits_for_any_more_runs_on_and_is_kept()
     {
-        _gateway.Open = new TaskCompletionSource().Task;
+        var open = new TaskCompletionSource();
+        _gateway.Open = open.Task;
         using var cancel = new CancellationTokenSource();
         var get = _pool.GetAsync(Context("dev"), _ => Task.CompletedTask, cancel.Token);
 
         await cancel.CancelAsync();
-
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => get);
-        await Connection(0).Disposed.WaitAsync(Patience);
+        open.SetResult();
+
+        await Get("dev");
+        Assert.False(Assert.Single(_gateway.Connections).IsDisposed);
     }
 
     [Fact]
@@ -233,6 +237,18 @@ public class SessionPoolTests
 
         await Connection(0).Disposed.WaitAsync(Patience);
         Assert.NotSame(dev, await Get("dev"));
+    }
+
+    [Fact]
+    public async Task A_session_the_cache_lets_go_of_while_in_use_is_disposed_only_once_released()
+    {
+        var dev = await Get("dev");
+
+        _pool.Removed(SessionPool.Key(dev.Context), dev, RemovalCause.Size);
+        Assert.False(Connection(0).IsDisposed);
+        await Get("prod");
+
+        await Connection(0).Disposed.WaitAsync(Patience);
     }
 
     [Fact]

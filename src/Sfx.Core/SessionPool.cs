@@ -1,37 +1,44 @@
 using System.Text.Json;
-using Microsoft.Extensions.Caching.Memory;
-using Microsoft.Extensions.Internal;
+using Espresso;
 using Microsoft.ServiceFabric.Client.Exceptions;
 
 namespace Sfx.Core;
 
 /// <summary>
-/// Keeps connected sessions per context, so switching back to one is immediate and doesn't sign in again. The one in use is
-/// held apart, so it can't expire or be pushed out under a front end; the others wait in a <see cref="MemoryCache"/> and are
-/// disposed once pushed out by newer ones, unused for <see cref="IdleTime"/>, or evicted.
+/// Keeps connected sessions per context, so switching back to one is immediate and doesn't sign in again. They wait in an
+/// Espresso cache, disposed once pushed out by others, unused for <see cref="IdleTime"/>, or evicted. The session a front end
+/// uses, and the one it's switching to, are pinned: they don't expire, and one the cache lets go of meanwhile is disposed only
+/// once released.
 /// </summary>
 public sealed class SessionPool : IDisposable
 {
-    /// <summary>The most sessions kept, the one in use included; the least recently used goes first.</summary>
+    /// <summary>The most sessions kept. Which one goes first is the cache's choice (W-TinyLFU), not strictly the oldest.</summary>
     public const int Capacity = 8;
 
     /// <summary>How long a session not in use is kept.</summary>
     public static readonly TimeSpan IdleTime = TimeSpan.FromMinutes(30);
 
     private readonly ClusterConnector _connector;
-    private readonly MemoryCache _kept;
-    private readonly MemoryCacheEntryOptions _entry;
+    private readonly IAsyncCache<string, ClusterSession> _sessions;
     private readonly Lock _lock = new();
-    private readonly Dictionary<string, Connect> _connects = [];
-    private ClusterSession? _inUse;
-    // Evicted while in use: disposed once another takes its place.
-    private bool _inUseEvicted;
+    // Each context's latest key, so a session connected before the context was edited is evicted.
+    private readonly Dictionary<string, string> _keys = [];
+    // Pinned sessions the cache let go of, disposed once released.
+    private readonly List<ClusterSession> _removed = [];
+    private volatile ClusterSession? _inUse;
+    private volatile string? _switchingTo;
 
     public SessionPool(ClusterConnector connector, TimeProvider? time = null)
     {
         _connector = connector;
-        _kept = new MemoryCache(new MemoryCacheOptions { SizeLimit = Capacity - 1, Clock = new Clock(time ?? TimeProvider.System) });
-        _entry = new MemoryCacheEntryOptions { Size = 1, SlidingExpiration = IdleTime }.RegisterPostEvictionCallback(Evicted);
+        time ??= TimeProvider.System;
+        var start = time.GetTimestamp();
+        _sessions = Cache.NewBuilder<string, ClusterSession>()
+            .MaximumSize(Capacity)
+            .ExpireAfter(new Expiry(this))
+            .Ticker(() => time.GetElapsedTime(start).Ticks * TimeSpan.NanosecondsPerTick)
+            .RemovalListener(Removed)
+            .BuildAsync();
     }
 
     /// <summary>A kept session failed its check when reused, its credentials or its cluster gone, and was evicted.</summary>
@@ -43,50 +50,55 @@ public sealed class SessionPool : IDisposable
     /// the same context meanwhile.
     /// </summary>
     /// <param name="notify">Where sign-in messages go; for a shared connect, the first caller's.</param>
-    /// <param name="cancellationToken">Stops waiting; the connect stops once nobody waits for it.</param>
-    public Task<ClusterSession> GetAsync(ClusterContext context, Func<string, Task> notify, CancellationToken cancellationToken)
+    /// <param name="cancellationToken">Stops waiting; the connect runs on, and its session is kept.</param>
+    public async Task<ClusterSession> GetAsync(ClusterContext context, Func<string, Task> notify, CancellationToken cancellationToken)
     {
-        lock (_lock)
+        var key = SwitchTo(context);
+        // Off the caller's thread: signing in may block before it first awaits.
+        var load = _sessions.Get(key, (_, _) => Task.Run(() => _connector.ConnectAsync(context, notify, CancellationToken.None))!);
+        var kept = load.IsCompletedSuccessfully;
+        ClusterSession session;
+        try
         {
-            if (Kept(context) is { } kept)
-            {
-                Use(kept);
-                _ = Task.Run(() => CheckAsync(kept));
-                return Task.FromResult(kept);
-            }
-            return WaitAsync(Join(context, notify), cancellationToken);
+            session = (await load.WaitAsync(cancellationToken))!;
         }
+        catch
+        {
+            GiveUp(key);
+            throw;
+        }
+        Use(session, key);
+        if (kept)
+        {
+            _ = Task.Run(() => CheckAsync(session));
+        }
+        return session;
     }
 
     /// <summary>Forgets <paramref name="session"/>, e.g. once the cluster turns its credentials down, so the next switch connects again.</summary>
     public void Evict(ClusterSession session)
     {
-        lock (_lock)
+        var key = Key(session.Context);
+        if (_sessions.GetIfPresent(key) is { IsCompletedSuccessfully: true } kept && kept.Result == session)
         {
-            if (session == _inUse)
-            {
-                _inUseEvicted = true;
-            }
-            else if (_kept.Get(session.Context.Name) == session)
-            {
-                _kept.Remove(session.Context.Name);
-                Close(session);
-            }
+            _sessions.Invalidate(key);
         }
     }
 
     /// <summary>Disposes every session, the one in use included.</summary>
     public void Dispose()
     {
+        ClusterSession? inUse;
         lock (_lock)
         {
-            foreach (var name in _kept.Keys)
-            {
-                Close(_kept.Get<ClusterSession>(name));
-            }
-            Close(_inUse);
-            _kept.Dispose();
+            inUse = _inUse;
+            _inUse = null;
+            _switchingTo = null;
         }
+        Close(inUse);
+        Sweep();
+        _sessions.InvalidateAll();
+        _sessions.Dispose();
     }
 
     /// <summary>What about a context decides how it connects; when it changes, the context connects again.</summary>
@@ -100,60 +112,90 @@ public sealed class SessionPool : IDisposable
         context.ReadOnly,
     });
 
-    /// <summary>The context's session if one is kept and the context hasn't changed since; one connected before a change is evicted.</summary>
-    private ClusterSession? Kept(ClusterContext context)
+    internal static string Key(ClusterContext context) => $"{context.Name}\n{Fingerprint(context)}";
+
+    /// <summary>The cache let go of <paramref name="session"/>: disposed now, or once released if pinned.</summary>
+    internal void Removed(string? key, ClusterSession? session, RemovalCause cause)
     {
-        var kept = _inUse is { } inUse && !_inUseEvicted && inUse.Context.Name == context.Name
-            ? inUse
-            : _kept.Get<ClusterSession>(context.Name);
-        if (kept is not null && Fingerprint(kept.Context) != Fingerprint(context))
+        lock (_lock)
         {
-            Evict(kept);
-            return null;
+            if (session is not null && Pinned(key, session))
+            {
+                _removed.Add(session);
+                return;
+            }
         }
-        return kept;
+        Close(session);
     }
 
-    /// <summary>Takes <paramref name="session"/> into use, and keeps the one it replaces unless that was evicted.</summary>
-    private void Use(ClusterSession session)
+    private bool Pinned(string? key, ClusterSession session) => session == _inUse || key == _switchingTo;
+
+    /// <summary>Pins the key of the context being switched to; a session for the context as it was before an edit is evicted.</summary>
+    private string SwitchTo(ClusterContext context)
     {
-        if (session == _inUse)
+        var key = Key(context);
+        string? before;
+        lock (_lock)
         {
-            return;
+            _switchingTo = key;
+            before = _keys.GetValueOrDefault(context.Name);
+            _keys[context.Name] = key;
         }
-        var left = _inUse;
-        var evicted = _inUseEvicted;
-        _kept.Remove(session.Context.Name);
-        _inUse = session;
-        _inUseEvicted = false;
-        if (evicted)
+        if (before is not null && before != key)
         {
-            Close(left);
+            _sessions.Invalidate(before);
         }
-        else if (left is not null)
+        return key;
+    }
+
+    /// <summary>Takes <paramref name="session"/> into use, releasing the one it replaces.</summary>
+    private void Use(ClusterSession session, string key)
+    {
+        ClusterSession? left;
+        lock (_lock)
         {
-            Keep(left);
+            left = _inUse;
+            _inUse = session;
+            if (_switchingTo == key)
+            {
+                _switchingTo = null;
+            }
+        }
+        Sweep();
+        if (left is not null && left != session)
+        {
+            Touch(Key(left.Context));
         }
     }
 
-    private void Keep(ClusterSession session)
+    /// <summary>A switch to <paramref name="key"/> failed or was abandoned: releases it.</summary>
+    private void GiveUp(string key)
     {
-        // A full cache turns a new entry away, so the least recently used one makes room first.
-        if (_kept.Count >= Capacity - 1)
+        lock (_lock)
         {
-            _kept.Compact(1.0 / _kept.Count);
+            if (_switchingTo == key)
+            {
+                _switchingTo = null;
+            }
         }
-        _kept.Set(session.Context.Name, session, _entry);
+        Sweep();
+        Touch(key);
     }
 
-    // Removed: taken into use, or evicted by the pool, which closes it itself.
-    private static void Evicted(object key, object? value, EvictionReason reason, object? state)
+    /// <summary>Disposes what the cache let go of while pinned and is pinned no longer.</summary>
+    private void Sweep()
     {
-        if (reason != EvictionReason.Removed)
+        List<ClusterSession> released;
+        lock (_lock)
         {
-            Close((ClusterSession?)value);
+            released = _removed.FindAll(session => !Pinned(Key(session.Context), session));
+            _removed.RemoveAll(released.Contains);
         }
+        released.ForEach(Close);
     }
+
+    /// <summary>A read, after which a session no longer pinned expires once idle for <see cref="IdleTime"/>.</summary>
+    private void Touch(string key) => _ = _sessions.GetIfPresent(key);
 
     private static void Close(ClusterSession? session)
     {
@@ -180,79 +222,16 @@ public sealed class SessionPool : IDisposable
     /// <summary>The cluster turned the session down, or is out of reach: asking again won't help, unlike a slow or busy cluster.</summary>
     internal static bool Gone(Exception ex) => ex is ServiceFabricRequestException || !ClusterQueries.IsTransient(ex);
 
-    /// <summary>A connect in progress, shared by everyone waiting for it, and cancelled once none is.</summary>
-    private sealed class Connect
+    /// <summary>Idle time from the last read; none while pinned.</summary>
+    private sealed class Expiry(SessionPool pool) : IExpiry<string, ClusterSession>
     {
-        public CancellationTokenSource Cancel { get; } = new();
+        public long ExpireAfterCreate(string key, ClusterSession session, long now) => Lifetime(key, session);
 
-        public Task<ClusterSession> Session { get; set; } = null!;
+        public long ExpireAfterUpdate(string key, ClusterSession session, long now, long current) => Lifetime(key, session);
 
-        public int Waiters { get; set; }
-    }
+        public long ExpireAfterRead(string key, ClusterSession session, long now, long current) => Lifetime(key, session);
 
-    private Connect Join(ClusterContext context, Func<string, Task> notify)
-    {
-        var key = $"{context.Name}\n{Fingerprint(context)}";
-        if (!_connects.TryGetValue(key, out var connect) || connect.Cancel.IsCancellationRequested)
-        {
-            var started = connect = new Connect();
-            _connects[key] = started;
-            started.Session = Task.Run(() => ConnectAsync(key, context, notify, started));
-        }
-        connect.Waiters++;
-        return connect;
-    }
-
-    private async Task<ClusterSession> ConnectAsync(string key, ClusterContext context, Func<string, Task> notify, Connect connect)
-    {
-        try
-        {
-            var session = await _connector.ConnectAsync(context, notify, connect.Cancel.Token);
-            lock (_lock)
-            {
-                Keep(session);
-            }
-            return session;
-        }
-        finally
-        {
-            lock (_lock)
-            {
-                if (_connects.GetValueOrDefault(key) == connect)
-                {
-                    _connects.Remove(key);
-                }
-            }
-        }
-    }
-
-    private async Task<ClusterSession> WaitAsync(Connect connect, CancellationToken cancellationToken)
-    {
-        ClusterSession session;
-        try
-        {
-            session = await connect.Session.WaitAsync(cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            lock (_lock)
-            {
-                if (--connect.Waiters == 0)
-                {
-                    connect.Cancel.Cancel();
-                }
-            }
-            throw;
-        }
-        lock (_lock)
-        {
-            Use(session);
-        }
-        return session;
-    }
-
-    private sealed class Clock(TimeProvider time) : ISystemClock
-    {
-        public DateTimeOffset UtcNow => time.GetUtcNow();
+        private long Lifetime(string key, ClusterSession session) =>
+            pool.Pinned(key, session) ? long.MaxValue : IdleTime.Ticks * TimeSpan.NanosecondsPerTick;
     }
 }
