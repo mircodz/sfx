@@ -1,0 +1,181 @@
+using Sfx.Core;
+using static Sfx.Tests.Eventually;
+
+namespace Sfx.Tests;
+
+public class SessionCacheTests
+{
+    private sealed class Clock : TimeProvider
+    {
+        public TimeSpan Elapsed { get; set; }
+
+        public DateTimeOffset Start { get; } = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Elapsed.Ticks;
+
+        public override DateTimeOffset GetUtcNow() => Start + Elapsed;
+    }
+
+    private static readonly Freshness Short = new(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10));
+
+    private readonly Clock _clock = new();
+    private readonly SessionCache _cache;
+    private int _loads;
+
+    public SessionCacheTests() => _cache = new SessionCache(_clock);
+
+    private Task<string> Get(Func<CancellationToken, Task<string>>? load = null) =>
+        _cache.GetAsync(Short, "key", load ?? (_ => Task.FromResult($"load {Interlocked.Increment(ref _loads)}")), CancellationToken.None);
+
+    [Fact]
+    public async Task A_fresh_value_is_served_without_loading()
+    {
+        Assert.Equal("load 1", await Get());
+        _clock.Elapsed += TimeSpan.FromSeconds(30);
+
+        Assert.Equal("load 1", await Get());
+        Assert.Equal(1, _loads);
+    }
+
+    [Fact]
+    public async Task Concurrent_readers_share_one_load()
+    {
+        var release = new TaskCompletionSource<string>();
+        var first = Get(_ => { Interlocked.Increment(ref _loads); return release.Task; });
+        var second = Get(_ => { Interlocked.Increment(ref _loads); return release.Task; });
+
+        release.SetResult("shared");
+
+        Assert.Equal(["shared", "shared"], await Task.WhenAll(first, second));
+        Assert.Equal(1, _loads);
+    }
+
+    [Fact]
+    public async Task A_stale_value_is_served_while_one_reload_runs()
+    {
+        var release = new TaskCompletionSource();
+        Func<CancellationToken, Task<string>> load = async _ =>
+        {
+            var n = Interlocked.Increment(ref _loads);
+            if (n > 1)
+            {
+                await release.Task;
+            }
+            return $"load {n}";
+        };
+        Assert.Equal("load 1", await Get(load));
+        _clock.Elapsed += TimeSpan.FromMinutes(2);
+
+        Assert.Equal("load 1", await Get(load));
+        Assert.Equal("load 1", await Get(load));
+        await Until(() => Volatile.Read(ref _loads) == 2);
+        var during = await _cache.ReadAsync(Short, "key", load, CancellationToken.None);
+        Assert.Equal(("load 1", true), (during.Value, during.Refreshing));
+
+        release.SetResult();
+        await Until(() => Get(load).Result == "load 2");
+        Assert.Equal(2, _loads);
+    }
+
+    [Fact]
+    public async Task A_failed_reload_keeps_the_old_value()
+    {
+        var failed = new TaskCompletionSource();
+        Func<CancellationToken, Task<string>> load = _ =>
+        {
+            if (Interlocked.Increment(ref _loads) > 1)
+            {
+                failed.TrySetResult();
+                throw new HttpRequestException("blip");
+            }
+            return Task.FromResult("load 1");
+        };
+        Assert.Equal("load 1", await Get(load));
+        _clock.Elapsed += TimeSpan.FromMinutes(2);
+
+        Assert.Equal("load 1", await Get(load));
+        await failed.Task;
+
+        Assert.Equal("load 1", await Get(load));
+    }
+
+    [Fact]
+    public async Task A_failed_first_load_is_not_kept()
+    {
+        await Assert.ThrowsAsync<HttpRequestException>(() => Get(_ => throw new HttpRequestException("blip")));
+
+        Assert.Equal("load 1", await Get());
+    }
+
+    [Fact]
+    public async Task Read_says_when_the_value_was_loaded()
+    {
+        await Get();
+        _clock.Elapsed += TimeSpan.FromSeconds(20);
+
+        var read = await _cache.ReadAsync(Short, "key", _ => Task.FromResult("unused"), CancellationToken.None);
+
+        Assert.Equal(("load 1", _clock.Start, false), (read.Value, read.LoadedAt, read.Refreshing));
+    }
+
+    [Fact]
+    public async Task A_change_drops_what_it_may_have_changed_but_not_what_it_leaves_alone()
+    {
+        var kept = new Freshness(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10), ClearOnChange: false);
+        await Get();
+        await _cache.GetAsync(kept, "key", _ => Task.FromResult("kept"), CancellationToken.None);
+
+        _cache.Changed();
+
+        Assert.Equal("load 2", await Get());
+        Assert.Equal("kept", await _cache.GetAsync(kept, "key", _ => Task.FromResult("reloaded"), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Forget_reads_again_next_time()
+    {
+        await Get();
+
+        _cache.Forget(Short, "key");
+
+        Assert.Equal("load 2", await Get());
+    }
+
+    [Fact]
+    public async Task Peek_returns_what_has_been_read_without_reading()
+    {
+        Assert.False(_cache.TryPeek(Short, "key", out string _));
+        await Get();
+
+        Assert.True(_cache.TryPeek(Short, "key", out string value));
+        Assert.Equal("load 1", value);
+        Assert.Equal(1, _loads);
+    }
+
+    [Fact]
+    public async Task Null_and_value_types_are_kept_like_any_value()
+    {
+        Assert.Null(await _cache.GetAsync<string?>(Short, "null", _ => { Interlocked.Increment(ref _loads); return Task.FromResult<string?>(null); }, default));
+        Assert.Null(await _cache.GetAsync<string?>(Short, "null", _ => { Interlocked.Increment(ref _loads); return Task.FromResult<string?>(null); }, default));
+        Assert.Equal(42L, await _cache.GetAsync(Short, "size", _ => Task.FromResult(42L), default));
+
+        Assert.Equal(1, _loads);
+    }
+
+    [Fact]
+    public async Task A_caller_giving_up_does_not_stop_the_load_for_others()
+    {
+        var release = new TaskCompletionSource<string>();
+        using var gaveUp = new CancellationTokenSource();
+        var impatient = _cache.GetAsync(Short, "key", _ => release.Task, gaveUp.Token);
+        var patient = Get(_ => release.Task);
+
+        await gaveUp.CancelAsync();
+        release.SetResult("loaded");
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => impatient);
+        Assert.Equal("loaded", await patient);
+    }
+}

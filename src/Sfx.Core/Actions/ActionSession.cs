@@ -68,6 +68,13 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
     public ImageStore ImageStore => _imageStore ??= new(Queries.Client);
     public ServiceSettings ServiceSettings => _serviceSettings ??= new(Queries.Client);
 
+    /// <summary>What's been read from the cluster, kept with the session so switching back finds it.</summary>
+    public SessionCache Cache { get; } = new();
+
+    /// <summary>Every node, application and service to search, kept while it's rebuilt in the background.</summary>
+    public Task<IReadOnlyList<SearchHit>> GetSearchIndexAsync(CancellationToken cancellationToken) =>
+        Cache.GetAsync(Freshness.Search, nameof(SearchHit), new ClusterOverview(Queries).GetSearchIndexAsync, cancellationToken);
+
     public static readonly TimeSpan DefaultFollow = TimeSpan.FromMinutes(30);
 
     /// <summary>
@@ -234,10 +241,8 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
         return Finish(operation, phase, detail);
     }
 
-    /// <summary>What the front end caches about the cluster is out of date.</summary>
-    protected virtual void Changed()
-    {
-    }
+    /// <summary>A change was made through sfx: what's been read of the cluster may be out of date.</summary>
+    protected virtual void Changed() => Cache.Changed();
 
     private Operation Open(string action, string entity, string description, OperationPhase phase, string? detail)
     {
