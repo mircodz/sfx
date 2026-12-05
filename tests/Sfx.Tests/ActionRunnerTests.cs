@@ -114,7 +114,13 @@ public sealed class ActionRunnerTests
         var session = Fast(cluster);
         session.FollowTimeout = TimeSpan.FromSeconds(3);
 
-        var started = await new ActionRunner(session).RunAsync("node.restart", UpNode, new Args(new Dictionary<string, string>()), _ => { }, _ => true, default);
+        var started = await new ActionRunner(session).RunAsync(
+            "node.restart",
+            UpNode,
+            new Args(new Dictionary<string, string>()),
+            _ => { },
+            _ => true,
+            default);
         var finished = await session.WhenFinishedAsync(started, TimeSpan.FromSeconds(10), default);
 
         Assert.Equal((OperationPhase.Done, "Node is Up again."), (finished.Phase, finished.Detail));

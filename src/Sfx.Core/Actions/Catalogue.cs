@@ -417,12 +417,7 @@ public static class Catalogue
                         (i.Optional("codeVersion") is not { } code || progress.CodeVersion == code)
                         && (i.Optional("configVersion") is not { } config || progress.ConfigVersion == config))
                     : (null, false),
-                ct => s.ClusterUpgrades.StartAsync(
-                    i.Optional("codeVersion"),
-                    i.Optional("configVersion"),
-                    UpgradePlan.Find(i["mode"]),
-                    ClusterPolicy(i),
-                    ct),
+                ct => s.ClusterUpgrades.StartAsync(i.Optional("codeVersion"), i.Optional("configVersion"), UpgradePlan.Find(i["mode"]), ClusterPolicy(i), ct),
                 ct),
             FollowFor: UpgradeFollow),
 
