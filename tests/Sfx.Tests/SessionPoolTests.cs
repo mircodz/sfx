@@ -150,6 +150,19 @@ public class SessionPoolTests
     }
 
     [Fact]
+    public async Task A_session_past_its_idle_time_is_not_kept_before_the_cache_drops_it()
+    {
+        await Get("dev");
+        await Get("prod");
+        Assert.True(_pool.IsKept(Context("dev")));
+
+        _clock.Now += SessionPool.IdleTime;
+
+        Assert.False(_pool.IsKept(Context("dev")));
+        Assert.True(_pool.IsKept(Context("prod")));
+    }
+
+    [Fact]
     public async Task A_session_unused_for_the_idle_time_is_disposed()
     {
         await Get("dev");

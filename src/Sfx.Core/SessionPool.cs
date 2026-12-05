@@ -28,6 +28,9 @@ public sealed class SessionPool : IDisposable
     private readonly List<(ClusterSession Session, bool PushedOut)> _parked = [];
     // The open session each key would switch to at once: kept by the cache, or pushed out while pinned and so taken back.
     private readonly Dictionary<string, ClusterSession> _kept = [];
+    // When each kept session was last released, so one past its idle time isn't shown as kept before the cache drops it.
+    private readonly Dictionary<string, long> _releasedAt = [];
+    private readonly TimeProvider _time;
     // For tests: keys to treat as pushed out to make room, since which entry the cache picks is its choice.
     private readonly HashSet<string> _pushingOut = [];
     private IDisposable? _current;
@@ -38,13 +41,14 @@ public sealed class SessionPool : IDisposable
     public SessionPool(ClusterConnector connector, TimeProvider? time = null, int capacity = Capacity)
     {
         _connector = connector;
-        time ??= TimeProvider.System;
+        _time = time ??= TimeProvider.System;
         var start = time.GetTimestamp();
         _sessions = Cache.NewBuilder<string, ClusterSession>()
             .MaximumSize(capacity)
             .ExpireAfter(new Expiry(this))
             .Ticker(() => time.GetElapsedTime(start).Ticks * TimeSpan.NanosecondsPerTick)
             .RemovalListener(Removed)
+            .Scheduler(Schedulers.System)
             .BuildAsync();
     }
 
@@ -57,9 +61,11 @@ public sealed class SessionPool : IDisposable
     /// <summary>Whether switching to <paramref name="context"/>, as it is now, finds its session kept rather than connecting.</summary>
     public bool IsKept(ClusterContext context)
     {
+        var key = Key(context);
         lock (_lock)
         {
-            return _kept.ContainsKey(Key(context));
+            return _kept.TryGetValue(key, out var session)
+                && (session.Leased || !_releasedAt.TryGetValue(key, out var at) || _time.GetElapsedTime(at) < IdleTime);
         }
     }
 
@@ -238,8 +244,13 @@ public sealed class SessionPool : IDisposable
     /// <summary>Nothing holds <paramref name="session"/> any more: disposed if parked, else idle from now.</summary>
     private void Released(ClusterSession session)
     {
+        var key = Key(session.Context);
+        lock (_lock)
+        {
+            _releasedAt[key] = _time.GetTimestamp();
+        }
         Sweep();
-        Touch(Key(session.Context));
+        Touch(key);
     }
 
     /// <summary>A switch to <paramref name="key"/> failed or was abandoned: unpins it, and drops a failed connect.</summary>
@@ -300,6 +311,7 @@ public sealed class SessionPool : IDisposable
             if (_kept.GetValueOrDefault(key) == session)
             {
                 _kept.Remove(key);
+                _releasedAt.Remove(key);
             }
         }
     }
