@@ -5,9 +5,13 @@ using Espresso;
 namespace Sfx.Core;
 
 /// <summary>How long what's read stays good: served as is while fresh, then served while one reload runs until it's kept no longer.</summary>
-/// <param name="ClearOnChange">Whether a change made through sfx drops it, rather than letting it reload in its own time.</param>
+/// <param name="Lasting">
+/// Slow to change and costly to read: neither a change made through sfx nor a failed reload drops it. Anything else is
+/// dropped by both, so a change shows at once and an outage shows as an error rather than as old data.
+/// </param>
+/// <param name="LoadTimeout">How long one load may take; two minutes unless said.</param>
 /// <param name="Ages">Whether how old it is counts in how old an answer is (see <see cref="CachedReads"/>).</param>
-public sealed record Freshness(TimeSpan Fresh, TimeSpan Keep, bool ClearOnChange = true, bool Ages = true)
+public sealed record Freshness(TimeSpan Fresh, TimeSpan Keep, bool Lasting = false, TimeSpan? LoadTimeout = null, bool Ages = true)
 {
     /// <summary>Overview, health, load: what pages poll.</summary>
     public static readonly Freshness Live = new(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(10));
@@ -22,14 +26,14 @@ public sealed record Freshness(TimeSpan Fresh, TimeSpan Keep, bool ClearOnChange
     /// <summary>The image store's packages, usage and folder sizes.</summary>
     public static readonly Freshness Store = new(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5));
 
-    /// <summary>Reads that walk every node or replica.</summary>
-    public static readonly Freshness Walk = new(TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(30));
+    /// <summary>Reads that walk every node or replica, which on a large cluster take minutes.</summary>
+    public static readonly Freshness Walk = new(TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(30), LoadTimeout: TimeSpan.FromMinutes(10));
 
-    /// <summary>Costly to build, and a slightly old one beats waiting: a change doesn't drop it.</summary>
-    public static readonly Freshness Search = new(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(30), ClearOnChange: false);
+    /// <summary>Costly to build, and a slightly old one beats waiting.</summary>
+    public static readonly Freshness Search = new(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(30), Lasting: true);
 
     /// <summary>What only a cluster upgrade changes, such as declared capacities: however old, it doesn't date what's shown with it.</summary>
-    public static readonly Freshness Settings = new(TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan, ClearOnChange: false, Ages: false);
+    public static readonly Freshness Settings = new(TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan, Lasting: true, Ages: false);
 }
 
 /// <param name="LoadedAt">When it was read from the cluster.</param>
@@ -37,13 +41,13 @@ public sealed record Freshness(TimeSpan Fresh, TimeSpan Keep, bool ClearOnChange
 public sealed record Cached<T>(T Value, DateTimeOffset LoadedAt, bool Refreshing);
 
 /// <summary>
-/// What a session has read from its cluster, shared by everything that shows it: concurrent readers share one load, a
-/// failed load isn't kept, and a failed reload keeps the value it would have replaced.
+/// What a session has read from its cluster, shared by everything that shows it: concurrent readers share one load, and
+/// a failed load isn't kept. A failed reload drops the value unless it's <see cref="Freshness.Lasting"/>.
 /// </summary>
 public sealed class SessionCache(TimeProvider? time = null)
 {
     // A shared load mustn't stop when one caller does; this bounds it instead.
-    private static readonly TimeSpan LoadTimeout = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan DefaultLoadTimeout = TimeSpan.FromMinutes(2);
 
     // Roughly the items held per freshness, a list counting as its items.
     private const long MaximumWeight = 500_000;
@@ -67,12 +71,11 @@ public sealed class SessionCache(TimeProvider? time = null)
         return read;
     }
 
-    /// <summary>The value if one has been read, without reading.</summary>
+    /// <summary>The value if one has been read and is still fresh, without reading.</summary>
     public bool TryPeek<T>(Freshness freshness, object key, out T value)
     {
-        if (_caches.TryGetValue(
-            freshness,
-            out var cache) && cache.GetIfPresent(Key.Of(key)) is { IsCompletedSuccessfully: true } read && read.Result is { } entry)
+        var read = _caches.TryGetValue(freshness, out var cache) ? cache.GetIfPresent(Key.Of(key)) : null;
+        if (read is { IsCompletedSuccessfully: true, Result: { } entry } && _time.GetUtcNow() - entry.LoadedAt < freshness.Fresh)
         {
             value = (T)entry.Value!;
             return true;
@@ -95,7 +98,7 @@ public sealed class SessionCache(TimeProvider? time = null)
     {
         foreach (var (freshness, cache) in _caches)
         {
-            if (freshness.ClearOnChange)
+            if (!freshness.Lasting)
             {
                 cache.InvalidateAll();
             }
@@ -130,8 +133,14 @@ public sealed class SessionCache(TimeProvider? time = null)
         _loading.AddOrUpdate(id, 1, (_, n) => n + 1);
         try
         {
-            using var timeout = new CancellationTokenSource(LoadTimeout, _time);
+            using var timeout = new CancellationTokenSource(freshness.LoadTimeout ?? DefaultLoadTimeout, _time);
             return new Entry(await key.Load(timeout.Token), _time.GetUtcNow());
+        }
+        catch when (!freshness.Lasting)
+        {
+            // Left alone, a failed reload keeps the old value; dropped, the next reader sees the failure instead.
+            Cache(freshness).Invalidate(key);
+            throw;
         }
         finally
         {

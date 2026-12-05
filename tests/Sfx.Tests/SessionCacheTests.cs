@@ -79,9 +79,12 @@ public class SessionCacheTests
         Assert.Equal(2, _loads);
     }
 
-    [Fact]
-    public async Task A_failed_reload_keeps_the_old_value()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failed_reload_shows_as_a_failure_unless_the_value_is_lasting(bool lasting)
     {
+        var freshness = Short with { Lasting = lasting };
         var failed = new TaskCompletionSource();
         Func<CancellationToken, Task<string>> load = _ =>
         {
@@ -92,13 +95,22 @@ public class SessionCacheTests
             }
             return Task.FromResult("load 1");
         };
-        Assert.Equal("load 1", await Get(load));
+        Task<string> Read() => _cache.GetAsync(freshness, "key", load, CancellationToken.None);
+        Assert.Equal("load 1", await Read());
         _clock.Elapsed += TimeSpan.FromMinutes(2);
 
-        Assert.Equal("load 1", await Get(load));
+        // The stale value is still served while the reload runs.
+        Assert.Equal("load 1", await Read());
         await failed.Task;
 
-        Assert.Equal("load 1", await Get(load));
+        if (lasting)
+        {
+            Assert.Equal("load 1", await Read());
+        }
+        else
+        {
+            await Until(() => !_cache.TryPeek(freshness, "key", out string _) && Read() is { IsFaulted: true });
+        }
     }
 
     [Fact]
@@ -123,7 +135,7 @@ public class SessionCacheTests
     [Fact]
     public async Task A_change_drops_what_it_may_have_changed_but_not_what_it_leaves_alone()
     {
-        var kept = new Freshness(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(10), ClearOnChange: false);
+        var kept = Short with { Lasting = true };
         await Get();
         await _cache.GetAsync(kept, "key", _ => Task.FromResult("kept"), CancellationToken.None);
 
@@ -144,13 +156,15 @@ public class SessionCacheTests
     }
 
     [Fact]
-    public async Task Peek_returns_what_has_been_read_without_reading()
+    public async Task Peek_returns_what_is_fresh_without_reading()
     {
         Assert.False(_cache.TryPeek(Short, "key", out string _));
         await Get();
 
         Assert.True(_cache.TryPeek(Short, "key", out string value));
         Assert.Equal("load 1", value);
+        _clock.Elapsed += Short.Fresh;
+        Assert.False(_cache.TryPeek(Short, "key", out string _));
         Assert.Equal(1, _loads);
     }
 
