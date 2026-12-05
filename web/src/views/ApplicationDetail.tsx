@@ -42,7 +42,7 @@ export function ApplicationDetail({ appId }: { appId: string }) {
                             crumbs={[{ label: "Applications", href: href.apps }]}
                             status={a.health}
                             onRefresh={app.reload}
-                            updated={app.at}
+                            updated={app}
                             actions={<ActionGroup actions={d.actions} context={{ application: d }} label="Application actions" />}
                         />
                         <Tabs

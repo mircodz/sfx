@@ -53,7 +53,7 @@ export function PartitionDetail({ appId, serviceId, partitionId }: { appId: stri
                             ]}
                             status={p.health}
                             onRefresh={partition.reload}
-                            updated={partition.at}
+                            updated={partition}
                             actions={<ActionGroup actions={d.actions} label="Partition actions" />}
                         />
                         <Tabs
