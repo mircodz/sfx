@@ -15,7 +15,7 @@ public sealed partial class UiSession
         return Cache.GetAsync(Freshness.Store, key, ct => FolderSizeAsync(key.Path, ct), cancellationToken);
     }
 
-    /// <summary>A size already read, without asking the cluster; null otherwise.</summary>
+    /// <summary>A size read within its freshness, without asking the cluster; null otherwise.</summary>
     internal long? KnownFolderSize(string path) => Cache.TryPeek(Freshness.Store, FolderSizeKey(path), out long? size) ? size : null;
 
     private static (string Kind, string Path) FolderSizeKey(string path) => ("folder size", ImageStore.Normalize(path));
