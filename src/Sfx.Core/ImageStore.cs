@@ -407,9 +407,10 @@ public sealed class ImageStore(IServiceFabricClient client)
     }
 
     /// <summary>
-    /// Uploads everything under the folder, overwriting what's there. Large files go in chunks; each request is tried twice.
+    /// Refuses what <see cref="UploadFolderAsync"/> would before copying anything, changing nothing; returns the path
+    /// in the store to upload to.
     /// </summary>
-    public async Task UploadFolderAsync(string localFolder, string storePath, IProgress<UploadProgress>? progress, CancellationToken cancellationToken)
+    public async Task<string> CheckUploadAsync(string localFolder, string storePath, CancellationToken cancellationToken)
     {
         var target = UploadPath(storePath);
         var root = Path.GetFullPath(localFolder);
@@ -417,6 +418,21 @@ public sealed class ImageStore(IServiceFabricClient client)
         {
             throw SfxException.Invalid($"There's no folder {root}.");
         }
+        var connection = await GetConnectionStringAsync(cancellationToken);
+        if (KindOf(connection) == ImageStoreKind.FileShare)
+        {
+            ShareOf(connection);
+        }
+        return target;
+    }
+
+    /// <summary>
+    /// Uploads everything under the folder, overwriting what's there. Large files go in chunks; each request is tried twice.
+    /// </summary>
+    public async Task UploadFolderAsync(string localFolder, string storePath, IProgress<UploadProgress>? progress, CancellationToken cancellationToken)
+    {
+        var target = await CheckUploadAsync(localFolder, storePath, cancellationToken);
+        var root = Path.GetFullPath(localFolder);
 
         var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Select(f => new FileInfo(f)).ToList();
         var folders = Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories).Prepend(root).ToList();
@@ -426,7 +442,7 @@ public sealed class ImageStore(IServiceFabricClient client)
         var connection = await GetConnectionStringAsync(cancellationToken);
         if (KindOf(connection) == ImageStoreKind.FileShare)
         {
-            await CopyToShareAsync(connection, root, target, files, tracker, cancellationToken);
+            await CopyToShareAsync(ShareOf(connection), root, target, files, tracker, cancellationToken);
             return;
         }
 
@@ -488,14 +504,8 @@ public sealed class ImageStore(IServiceFabricClient client)
         }
     }
 
-    /// <summary>A file share image store is written to directly, as the Service Fabric client does, when this machine reaches it.</summary>
-    private static async Task CopyToShareAsync(
-        string connection,
-        string root,
-        string target,
-        IReadOnlyList<FileInfo> files,
-        Tracker tracker,
-        CancellationToken cancellationToken)
+    /// <summary>The folder a file share image store's connection string names; refused when this machine can't reach it.</summary>
+    private static string ShareOf(string connection)
     {
         string share;
         try
@@ -506,10 +516,20 @@ public sealed class ImageStore(IServiceFabricClient client)
         {
             share = connection.Trim()["file:".Length..];
         }
-        if (!Directory.Exists(share))
-        {
-            throw SfxException.Conflict($"This cluster keeps packages in a file share ({share}) that this machine can't reach.");
-        }
+        return Directory.Exists(share)
+            ? share
+            : throw SfxException.Conflict($"This cluster keeps packages in a file share ({share}) that this machine can't reach.");
+    }
+
+    /// <summary>A file share image store is written to directly, as the Service Fabric client does, when this machine reaches it.</summary>
+    private static async Task CopyToShareAsync(
+        string share,
+        string root,
+        string target,
+        IReadOnlyList<FileInfo> files,
+        Tracker tracker,
+        CancellationToken cancellationToken)
+    {
         foreach (var file in files)
         {
             var destination = Path.Combine(share, target, Path.GetRelativePath(root, file.FullName));

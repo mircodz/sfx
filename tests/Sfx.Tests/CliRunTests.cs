@@ -644,6 +644,19 @@ public sealed class CliRunTests : IDisposable
     }
 
     [Fact]
+    public async Task Store_upload_dry_run_refuses_a_file_share_this_machine_cannot_reach()
+    {
+        var package = Directory.CreateDirectory(Path.Combine(_scratch, "OrdersPkg"));
+        var share = Path.Combine(_scratch, "missing-share");
+        var cluster = Store().On("GetImageStoreConnectionStringAsync", "file:" + share).OnCall("UploadFileAsync");
+
+        var result = await Run(Session(cluster), "store", "upload", package.FullName, "--dry-run");
+
+        Assert.Equal((3, $"sfx: This cluster keeps packages in a file share ({share}) that this machine can't reach.\n"), (result.Code, result.Error));
+        Assert.Empty(cluster.CallsTo("UploadFileAsync"));
+    }
+
+    [Fact]
     public async Task Store_upload_refuses_a_folder_named_as_a_reserved_store_path_before_anything()
     {
         var store = Directory.CreateDirectory(Path.Combine(_scratch, "Store")).FullName;
@@ -691,6 +704,25 @@ public sealed class CliRunTests : IDisposable
         Assert.Equal((0, ""), (result.Code, result.Error));
         Assert.Contains("cluster.upgrade ", result.Out);
         Assert.DoesNotContain("upgrade.rollback ", result.Out);
+    }
+
+    [Fact]
+    public void Application_parameters_are_matched_by_their_exact_case()
+    {
+        var create = new ActionDto(
+            "type.create-application",
+            "Create application",
+            "confirm",
+            null,
+            null,
+            new Dictionary<string, string>(),
+            [new("param:Foo", "Foo", "text", Default: "a"), new("param:foo", "foo", "text", Default: "b")],
+            "",
+            Form: true);
+
+        var args = RunInputs.For(create, new Dictionary<string, string> { ["param:foo"] = "changed" });
+
+        Assert.Equal(("a", "changed"), (args["param:Foo"], args["param:foo"]));
     }
 
     [Theory]

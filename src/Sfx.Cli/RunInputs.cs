@@ -49,7 +49,9 @@ internal static class RunInputs
                 values[key] = value;
                 continue;
             }
-            var input = action.Inputs.FirstOrDefault(i => i.Name.Equals(key, StringComparison.OrdinalIgnoreCase))
+            // Parameter names are case-sensitive: a type may have both Foo and foo.
+            var comparison = key.StartsWith(Param, StringComparison.Ordinal) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            var input = action.Inputs.FirstOrDefault(i => i.Name.Equals(key, comparison))
                 ?? throw Wrong(action, key.StartsWith(Reset, StringComparison.Ordinal)
                     ? $"{action.Id} has no application parameters to reset"
                     : $"{action.Id} takes no {Key(key)}");

@@ -25,6 +25,7 @@ internal static class StoreUpload
     {
         RunCommand.RequireWritable(s);
         var (entity, description) = ($"store:/{path}", $"Upload {folder} to store:/{path}");
+        await s.ImageStore.CheckUploadAsync(folder, path, ct);
         if (options.DryRun)
         {
             var dryRun = new RunCommand.Result(ImageStore.UploadActionId, entity, s.Context.Name, description, "dry-run", "Nothing changed.");
