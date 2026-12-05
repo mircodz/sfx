@@ -26,6 +26,8 @@ public sealed class SessionPool : IDisposable
     private readonly Dictionary<string, string> _keys = [];
     // Pinned sessions the cache let go of, disposed once released; one it pushed out (not evicted) can be taken back.
     private readonly List<(ClusterSession Session, bool PushedOut)> _parked = [];
+    // For tests: keys to treat as pushed out to make room, since which entry the cache picks is its choice.
+    private readonly HashSet<string> _pushingOut = [];
     private IDisposable? _current;
     private volatile string? _switchingTo;
     private volatile bool _disposed;
@@ -123,9 +125,10 @@ public sealed class SessionPool : IDisposable
     {
         lock (_lock)
         {
+            var pushedOut = cause.WasEvicted() || (key is not null && _pushingOut.Remove(key));
             if (session is not null && Pinned(key, session))
             {
-                _parked.Add((session, cause.WasEvicted()));
+                _parked.Add((session, pushedOut));
                 return;
             }
         }
@@ -161,6 +164,17 @@ public sealed class SessionPool : IDisposable
             _parked.RemoveAt(parked);
             return session;
         }
+    }
+
+    /// <summary>For tests: the cache pushes <paramref name="session"/> out, as it would to make room.</summary>
+    internal void PushOut(ClusterSession session)
+    {
+        var key = Key(session.Context);
+        lock (_lock)
+        {
+            _pushingOut.Add(key);
+        }
+        _sessions.Invalidate(key);
     }
 
     /// <summary>For tests: whether the cache let go of <paramref name="session"/> while it was pinned.</summary>

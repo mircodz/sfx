@@ -191,17 +191,13 @@ public class UiHostTests
     public async Task Switching_back_to_a_connection_pushed_out_while_busy_brings_back_its_session_and_operations()
     {
         var gateway = new StubGateway();
-        var others = string.Concat(Enumerable.Range(0, 20).Select(i => $"\n[contexts.other{i}]\nendpoint = \"other{i}:19080\"\n"));
-        var (host, pool) = await Pooled(gateway, Config + others, capacity: 1);
+        var (host, pool) = await Pooled(gateway, Config + "\n[contexts.other]\nendpoint = \"other:19080\"\n");
         var dev = host.Current;
         var upload = dev.Begin("store.upload", "store:/Pkg", "Upload Pkg");
-        // Which session the cache pushes out is its choice: other contexts are opened until dev has gone.
-        for (var i = 0; !pool.IsParked(dev.Cluster); i++)
-        {
-            host.Switch($"other{i}");
-            await Until(() => host.Current.Context.Name == $"other{i}");
-            await Until(() => pool.IsParked(dev.Cluster) || pool.IsParked(host.Current.Cluster));
-        }
+        host.Switch("other");
+        await Until(() => host.Current.Context.Name == "other");
+        pool.PushOut(dev.Cluster);
+        await Until(() => pool.IsParked(dev.Cluster));
         var connections = gateway.Connections.Count;
 
         host.Switch("dev");
