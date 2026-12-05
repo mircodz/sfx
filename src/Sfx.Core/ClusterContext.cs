@@ -1,3 +1,4 @@
+using Microsoft.ServiceFabric.Client;
 using Sfx.Core.Auth;
 
 namespace Sfx.Core;
@@ -16,7 +17,65 @@ public sealed record ClusterContext(
     bool Power = false,
     string? Folder = null);
 
-public sealed record ClusterSession(ClusterContext Context, Uri Endpoint, ClusterQueries Queries);
+/// <summary>A connected cluster. Disposing it disposes its client and each of its auth methods that is disposable.</summary>
+/// <param name="auth">What the client was configured with.</param>
+public sealed class ClusterSession(ClusterContext context, Uri endpoint, ClusterQueries queries, IReadOnlyList<IClusterAuth>? auth = null) : IAsyncDisposable
+{
+    private int _disposed;
+    private int _leases;
+
+    public ClusterContext Context => context;
+
+    public Uri Endpoint => endpoint;
+
+    public ClusterQueries Queries => queries;
+
+    /// <summary>Whether anything holds a <see cref="Lease"/>.</summary>
+    public bool Leased => Volatile.Read(ref _leases) > 0;
+
+    /// <summary>The last lease was released.</summary>
+    internal event Action<ClusterSession>? Released;
+
+    /// <summary>Keeps the session open while work on it runs, whichever context is shown: a pool closes no leased session.</summary>
+    /// <returns>Releases the lease when disposed.</returns>
+    public IDisposable Lease()
+    {
+        Interlocked.Increment(ref _leases);
+        return new Holder(this);
+    }
+
+    public ValueTask DisposeAsync() =>
+        Interlocked.Exchange(ref _disposed, 1) == 0 ? CloseAsync(queries.Client, auth ?? []) : ValueTask.CompletedTask;
+
+    internal static async ValueTask CloseAsync(IServiceFabricClient? client, IReadOnlyList<IClusterAuth> auth)
+    {
+        client?.Dispose();
+        foreach (var method in auth)
+        {
+            if (method is IAsyncDisposable disposable)
+            {
+                await disposable.DisposeAsync();
+            }
+            else
+            {
+                (method as IDisposable)?.Dispose();
+            }
+        }
+    }
+
+    private sealed class Holder(ClusterSession session) : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0 && Interlocked.Decrement(ref session._leases) == 0)
+            {
+                session.Released?.Invoke(session);
+            }
+        }
+    }
+}
 
 /// <summary>Turns a <see cref="ClusterContext"/> into a connected session using the registered auth methods.</summary>
 public sealed class ClusterConnector
@@ -60,13 +119,22 @@ public sealed class ClusterConnector
     {
         var providers = Resolve(context);
         var endpoint = ClusterEndpoint.Parse(context.Endpoint, providers.Any(p => p.RequiresTls));
-        var auth = new AuthContext(context.Options, notify, interactive);
-        var connection = new ClusterConnection(endpoint, providers.Select(p => p.Create(auth)).ToList());
-
-        var queries = new ClusterQueries(await ClusterClientFactory.CreateAsync(connection, cancellationToken));
-        // One real call, so auth and network errors surface here rather than on the first screen.
-        await queries.GetNodesAsync(cancellationToken);
-        return new ClusterSession(context, endpoint, queries);
+        var signIn = new AuthContext(context.Options, notify, interactive);
+        var auth = providers.Select(p => p.Create(signIn)).ToList();
+        IServiceFabricClient? client = null;
+        try
+        {
+            client = await ClusterClientFactory.CreateAsync(new ClusterConnection(endpoint, auth), cancellationToken);
+            var queries = new ClusterQueries(client);
+            // One real call, so auth and network errors surface here rather than on the first screen.
+            await queries.GetNodesAsync(cancellationToken);
+            return new ClusterSession(context, endpoint, queries, auth);
+        }
+        catch
+        {
+            await ClusterSession.CloseAsync(client, auth);
+            throw;
+        }
     }
 
     /// <summary>

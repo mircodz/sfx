@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using Cellar.Layout;
 using Cellar.Text;
@@ -29,12 +28,7 @@ public sealed record StoreEntry(
 /// </summary>
 public sealed partial class Views
 {
-    private static readonly TimeSpan StoreCacheFor = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan SizeBudget = TimeSpan.FromSeconds(1.5);
-
-    private readonly ConcurrentDictionary<string, Task<long>> _folderSizes = new();
-    private (DateTime At, Task<IReadOnlyList<ImageStorePackage>> Packages)? _packages;
-    private (DateTime At, Task<ImageStoreUsage?> Usage)? _usage;
 
     public IResourceView ImageStoreRoot() => ImageStoreFolder("");
 
@@ -107,11 +101,15 @@ public sealed partial class Views
     {
         var listing = await session.ImageStore.GetContentAsync(folder, cancellationToken);
         var root = folder.Length == 0;
-        var packages = root ? Cached(ref _packages, () => session.ImageStore.GetPackagesAsync(CancellationToken.None)) : null;
-        var usage = root ? Cached(ref _usage, () => session.ImageStore.GetUsageAsync(CancellationToken.None)) : null;
+        var packages = root ? session.Cache.GetAsync(
+            Freshness.Store,
+            nameof(ImageStorePackage),
+            session.ImageStore.GetPackagesAsync,
+            CancellationToken.None) : null;
+        var usage = root ? session.Cache.GetAsync(Freshness.Store, nameof(ImageStoreUsage), session.ImageStore.GetUsageAsync, CancellationToken.None) : null;
 
         // Sizes take a call per folder (more on old clusters): wait a moment for them, then leave the rest for later.
-        var sizes = listing.Folders.ToDictionary(f => f.Path, f => _folderSizes.GetOrAdd(f.Path, path => FolderSizeAsync(path)));
+        var sizes = listing.Folders.ToDictionary(f => f.Path, f => FolderSizeAsync(f.Path));
         await Task.WhenAny(Task.WhenAll(sizes.Values), Task.Delay(SizeBudget, cancellationToken));
 
         Dictionary<string, ImageStorePackage>? byPath = null;
@@ -158,19 +156,12 @@ public sealed partial class Views
         return (entries, used);
     }
 
-    private async Task<long> FolderSizeAsync(string path)
-    {
-        try
-        {
-            return await session.ImageStore.GetFolderSizeAsync(path, CancellationToken.None);
-        }
-        catch
-        {
-            // Asked again next time rather than remembered as failed.
-            _folderSizes.TryRemove(path, out _);
-            throw;
-        }
-    }
+    private Task<long> FolderSizeAsync(string path) =>
+        session.Cache.GetAsync(
+            Freshness.Store,
+            ("folder size", ImageStore.Normalize(path)),
+            ct => session.ImageStore.GetFolderSizeAsync(path, ct),
+            CancellationToken.None);
 
     /// <summary>"1.2 GB used · 40 GB free": what the store's parts use, and what's left on its disk.</summary>
     internal static string? UsageText(ImageStoreUsage? usage)
@@ -184,25 +175,6 @@ public sealed partial class Views
         var free = usage.DiskAvailable is { } available ? $"{Bytes(available)} free" : null;
         var text = string.Join(" · ", new[] { used, free }.OfType<string>());
         return text.Length == 0 ? null : text;
-    }
-
-    private static Task<T> Cached<T>(ref (DateTime At, Task<T> Value)? cache, Func<Task<T>> load)
-    {
-        if (cache is { } cached && DateTime.UtcNow - cached.At < StoreCacheFor && !cached.Value.IsFaulted)
-        {
-            return cached.Value;
-        }
-        var task = load();
-        cache = (DateTime.UtcNow, task);
-        return task;
-    }
-
-    /// <summary>Forgets what was read about the store, after a change.</summary>
-    public void StoreChanged()
-    {
-        _packages = null;
-        _usage = null;
-        _folderSizes.Clear();
     }
 
     private void Upload(string? local, string folder)

@@ -20,6 +20,8 @@ public sealed class ActionRunner(ActionSession session, CancellationToken stoppi
         Func<string, bool> confirmed,
         CancellationToken cancellationToken)
     {
+        // The session stays open until the change is tracked, which holds it from then on.
+        using var lease = session.Cluster.Lease();
         var action = await CheckAsync(id, target, inputs, gate, confirmed, cancellationToken);
         using var run = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         run.CancelAfter(Timeout);

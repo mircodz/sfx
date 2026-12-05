@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.ServiceFabric.Common;
@@ -229,43 +227,21 @@ public sealed class CliTests : IDisposable
     [Fact]
     public async Task The_web_route_answers_the_same_json_as_the_shared_read()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        const string token = "0123456789abcdef0123456789abcdef";
-        var cluster = Cluster();
-        var session = cluster.Connection();
         var store = ContextStore.Load(Path.Combine(_scratch, "config.toml"));
-        var host = new UiHost(session, store, new ClusterConnector(BuiltInAuth.Providers), new ActionLog(Path.Combine(_scratch, "actions.log")), "0.0.0");
+        var host = new UiHost(
+            Cluster().Connection(),
+            store,
+            new SessionPool(new ClusterConnector(BuiltInAuth.Providers)),
+            new ActionLog(Path.Combine(_scratch, "actions.log")),
+            "0.0.0");
         // The CLI offers every action, as the browser does with power on.
         host.Current.Power = true;
-        using var stop = new CancellationTokenSource();
-        var server = WebServer.RunAsync(host, new WebOptions(port, OpenBrowser: false, Token: token), _ => { }, stop.Token);
+        await using var server = new UiServer(host);
 
-        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
-        string body = "";
-        for (var i = 0; i < 50; i++)
-        {
-            try
-            {
-                var request = new HttpRequestMessage(HttpMethod.Get, "/api/nodes")
-                {
-                    Headers = { { WebServer.TokenHeader, token }, { WebServer.SessionHeader, host.Current.Id } },
-                };
-                body = await (await http.SendAsync(request)).Content.ReadAsStringAsync();
-                break;
-            }
-            catch (HttpRequestException)
-            {
-                await Task.Delay(100);
-            }
-        }
+        var body = await (await server.GetAsync("/api/nodes")).Content.ReadAsStringAsync();
 
         Assert.Equal(JsonSerializer.Serialize(await ApiReads.NodesAsync(host.Current, default), ApiReads.Json), body);
         Assert.Equal(Unsigned(await ApiReads.NodesAsync(host.Current, default)), Compact((await Run(host.Current, "get", "nodes", "-o", "json")).Out));
-        await stop.CancelAsync();
-        await server;
     }
 
     [Fact]

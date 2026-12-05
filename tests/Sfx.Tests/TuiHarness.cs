@@ -37,7 +37,7 @@ internal sealed class FakeTerminal : ITerminal
     public void Dispose() { }
 }
 
-/// <summary>The terminal UI on a <see cref="FakeCluster"/>, its loop running, driven by typing.</summary>
+/// <summary>The terminal UI, on a <see cref="FakeCluster"/> unless said otherwise, its loop running, driven by typing.</summary>
 internal sealed class TuiHarness : IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("sfx-tui-").FullName;
@@ -46,10 +46,18 @@ internal sealed class TuiHarness : IDisposable
     private readonly Task _loop;
 
     public TuiHarness(FakeCluster cluster, bool readOnly = false, bool power = false)
+        : this((
+            app,
+            store) => new Shell(app, cluster.Connection(readOnly, power), new SessionPool(new ClusterConnector(BuiltInAuth.Providers)), store, TimeSpan.Zero))
+    {
+    }
+
+    /// <param name="shell">Makes the shell on the harness's terminal and its empty store.</param>
+    public TuiHarness(Func<App, ContextStore, Shell> shell)
     {
         App = new App(_terminal);
         var store = ContextStore.Load(Path.Combine(_dir, "config.toml"));
-        Shell = new Shell(App, cluster.Connection(readOnly, power), new ClusterConnector(BuiltInAuth.Providers), store, TimeSpan.Zero);
+        Shell = shell(App, store);
         LogPath = SfxHost.ActionLogPath(store);
         _loop = App.RunAsync(_stop.Token);
     }

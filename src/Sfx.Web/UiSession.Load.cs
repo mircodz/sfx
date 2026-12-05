@@ -6,42 +6,32 @@ public sealed partial class UiSession
 {
     public RepairQueries Repairs { get; } = new(session.Queries);
 
-    private Cached<LoadDto>? _load;
-    private Cached<LoadDto>? _nodeLoad;
-    private Cached<NodeCapacities>? _capacities;
-    private Cached<IReadOnlyDictionary<string, string>>? _nodeNames;
-
     /// <summary>Cluster load per metric from one call, shared by every tab.</summary>
     public Task<LoadDto> GetLoadAsync(CancellationToken cancellationToken) =>
-        LazyInitializer.EnsureInitialized(ref _load, () => new Cached<LoadDto>(
-            TimeSpan.FromSeconds(15),
-            ct => ApiLoad.LoadAsync(this, includeNodes: false, ct)))
-            .GetAsync(cancellationToken);
+        Cache.GetAsync(Freshness.Live, nameof(GetLoadAsync), ct => ApiLoad.LoadAsync(this, includeNodes: false, ct), cancellationToken);
 
     /// <summary>Cluster load with each node's; one walk of the nodes serves every tab.</summary>
     public Task<LoadDto> GetNodeLoadAsync(CancellationToken cancellationToken) =>
-        LazyInitializer.EnsureInitialized(ref _nodeLoad, () => new Cached<LoadDto>(
-            TimeSpan.FromSeconds(60),
-            ct => ApiLoad.LoadAsync(this, includeNodes: true, ct)))
-            .GetAsync(cancellationToken);
+        Cache.GetAsync(Freshness.Walk, nameof(GetNodeLoadAsync), ct => ApiLoad.LoadAsync(this, includeNodes: true, ct), cancellationToken);
 
     /// <summary>
     /// The manifest's declared capacities tell a capacity of 0 (nothing may be placed) from an unset one. If it can't
     /// be read, no capacity of 0 counts as a limit.
     /// </summary>
     public Task<NodeCapacities> GetDeclaredCapacitiesAsync(CancellationToken cancellationToken) =>
-        LazyInitializer.EnsureInitialized(ref _capacities, () => new Cached<NodeCapacities>(TimeSpan.FromMinutes(5), async ct =>
-            {
-                try
-                {
-                    return NodeCapacities.Parse(await Inspector.GetClusterManifestAsync(ct));
-                }
-                catch (Exception) when (!ct.IsCancellationRequested)
-                {
-                    return NodeCapacities.None;
-                }
-            }))
-            .GetAsync(cancellationToken);
+        Cache.GetAsync(Freshness.Settings, nameof(NodeCapacities), DeclaredCapacitiesAsync, cancellationToken);
+
+    private async Task<NodeCapacities> DeclaredCapacitiesAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return NodeCapacities.Parse(await Inspector.GetClusterManifestAsync(cancellationToken));
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return NodeCapacities.None;
+        }
+    }
 
     /// <summary>
     /// Node names by id, for what the cluster reports by id only. A node keeps its id, so the list is re-asked early
@@ -54,15 +44,12 @@ public sealed partial class UiSession
         {
             return new Dictionary<string, string>();
         }
-        var cache = LazyInitializer.EnsureInitialized(ref _nodeNames, () => new Cached<IReadOnlyDictionary<string, string>>(
-            TimeSpan.FromMinutes(5),
-            async ct => ApiLoad.NamesById(await Queries.GetNodesAsync(ct))));
         try
         {
-            var names = await cache.GetAsync(cancellationToken);
+            var names = await Cache.GetAsync(Freshness.Settings, nameof(GetNodeNamesAsync), NodeNamesAsync, cancellationToken);
             if (wanted.Any(id => !names.ContainsKey(id)))
             {
-                cache.Invalidate();
+                Cache.Forget(Freshness.Settings, nameof(GetNodeNamesAsync));
             }
             return names;
         }
@@ -71,4 +58,7 @@ public sealed partial class UiSession
             return new Dictionary<string, string>();
         }
     }
+
+    private async Task<IReadOnlyDictionary<string, string>> NodeNamesAsync(CancellationToken cancellationToken) =>
+        ApiLoad.NamesById(await Queries.GetNodesAsync(cancellationToken));
 }

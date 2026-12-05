@@ -48,7 +48,7 @@ export function ServiceDetail({ appId, serviceId }: { appId: string; serviceId: 
                             ]}
                             status={s.health}
                             onRefresh={service.reload}
-                            updated={service.at}
+                            updated={service}
                             actions={<ActionGroup actions={d.actions} context={{ service: { appId, serviceId } }} label="Service actions" />}
                         />
                         <Tabs

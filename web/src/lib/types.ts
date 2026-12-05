@@ -42,6 +42,8 @@ export interface ClusterContext {
     /** From the nearest folder that sets one, e.g. "PROD". */
     label?: string;
     color?: FolderColor;
+    /** Whether sfx ui kept its connection, so switching to it is immediate. */
+    kept: boolean;
 }
 
 export interface Folder {

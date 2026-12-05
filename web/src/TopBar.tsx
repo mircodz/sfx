@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { api } from "./lib/api";
-import { clock } from "./lib/format";
+import { updated } from "./lib/age";
+import { lowerFirst } from "./lib/format";
 import { useNotice } from "./lib/notice";
 import { usePageRefresh } from "./lib/pageRefresh";
 import { RefreshContext } from "./lib/resource";
@@ -84,10 +85,11 @@ function PowerSwitch({ on, onChange }: { on: boolean; onChange: () => void }) {
 function Refresh() {
     const page = usePageRefresh();
     if (!page) return null;
+    const text = page.at && updated(page.at, page.age);
     return (
         <>
-            {page.at && <span className="topbar-updated">Updated {clock(page.at)}</span>}
-            <button type="button" className="topbar-icon" onClick={page.reload} title="Refresh" aria-label={page.at ? `Refresh (updated ${clock(page.at)})` : "Refresh"}>
+            {text && <span className="topbar-updated">{text}</span>}
+            <button type="button" className="topbar-icon" onClick={page.reload} title="Refresh" aria-label={text ? `Refresh (${lowerFirst(text)})` : "Refresh"}>
                 <Icon name="refresh" />
             </button>
         </>

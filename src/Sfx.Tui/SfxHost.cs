@@ -105,11 +105,12 @@ public static class SfxHost
             return Task.CompletedTask;
         };
 
+        using var pool = new SessionPool(connector);
         ClusterSession session;
         try
         {
             Console.WriteLine($"Connecting to {context.Name} ...");
-            session = await connector.ConnectAsync(context, message => notify(message), CancellationToken.None);
+            session = await pool.GetAsync(context, message => notify(message), CancellationToken.None);
         }
         catch (Exception ex) when (ex is AuthConfigurationException or FormatException)
         {
@@ -127,12 +128,12 @@ public static class SfxHost
         {
             var log = new ActionLog(ActionLogPath(store));
             var web = new WebOptions(options.Port, !options.NoBrowser, Environment.GetEnvironmentVariable("SFX_UI_TOKEN"));
-            return await WebServer.RunAsync(new UiHost(session, store, connector, log, Version, options.ReadOnly), web, CancellationToken.None);
+            return await WebServer.RunAsync(new UiHost(session, store, pool, log, Version, options.ReadOnly), web, CancellationToken.None);
         }
 
         using var screen = terminal ?? new AnsiTerminal();
         using var app = new App(screen);
-        var shell = new Shell(app, session, connector, store, options.RefreshInterval, options.ReadOnly);
+        var shell = new Shell(app, session, pool, store, options.RefreshInterval, options.ReadOnly);
         notify = shell.NotifyAsync;
         await app.RunAsync(CancellationToken.None);
         return 0;

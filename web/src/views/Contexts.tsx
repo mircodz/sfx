@@ -224,7 +224,20 @@ function ContextRow({
                     </span>
                 </span>
                 <ContextLabel label={c.label} color={c.color} />
-                {current ? <span className="pill tone-accent">Connected</span> : connecting && !connecting.error ? <span className="pill tone-neutral">Connecting</span> : <Icon name="chevron-right" className="row-chevron" />}
+                {current ? (
+                    <span className="pill tone-accent">Connected</span>
+                ) : connecting && !connecting.error ? (
+                    <span className="pill tone-neutral">Connecting</span>
+                ) : (
+                    <>
+                        {c.kept && (
+                            <span className="context-kept" title="Still connected, so switching to it is immediate">
+                                Connected
+                            </span>
+                        )}
+                        <Icon name="chevron-right" className="row-chevron" />
+                    </>
+                )}
             </button>
             {connecting && (
                 <div className="row-details">

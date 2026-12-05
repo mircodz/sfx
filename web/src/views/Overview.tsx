@@ -89,7 +89,8 @@ export function Overview() {
                             summary={`${c.endpoint} · version ${c.codeVersion}`}
                             status={c.health.health}
                             onRefresh={cluster.reload}
-                            updated={cluster.at}
+                            // The counts, load and upgrades are what sfx ui may answer from what it read earlier.
+                            updated={{ at: cluster.at, age: overview.age }}
                             actions={<ActionGroup actions={c.actions} label="Cluster actions" />}
                         />
                         <Tabs

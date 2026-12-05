@@ -53,7 +53,7 @@ export function Nodes() {
                             title="Nodes"
                             summary={`${plural(all.length, "node")} · ${plural(new Set(all.map((n) => n.nodeType)).size, "node type")}`}
                             onRefresh={nodes.reload}
-                            updated={nodes.at}
+                            updated={nodes}
                         />
                         <Tabs
                             value={tab}

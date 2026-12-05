@@ -82,7 +82,7 @@ public sealed class ShellFeatureKeymapTests : IDisposable
         var store = ContextStore.Load(Path.Combine(_dir, "config.toml"));
         var context = new ClusterContext("dev", "http://127.0.0.1:1", [], new AuthOptions(), ReadOnly: readOnly);
         var session = new ClusterSession(context, new Uri("http://127.0.0.1:1"), new ClusterQueries(null!));
-        return new Shell(_app, session, new ClusterConnector(BuiltInAuth.Providers), store, TimeSpan.Zero);
+        return new Shell(_app, session, new SessionPool(new ClusterConnector(BuiltInAuth.Providers)), store, TimeSpan.Zero);
     }
 
     private static KeyEvent Char(char c, KeyModifiers modifiers = KeyModifiers.None) => new(Key.Char, new Rune(c), modifiers);
