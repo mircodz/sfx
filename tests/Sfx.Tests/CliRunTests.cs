@@ -665,6 +665,20 @@ public sealed class CliRunTests : IDisposable
         Assert.DoesNotContain("policy.maxPercentUnhealthyNodes", app.Out);
     }
 
+    [Fact]
+    public async Task A_cluster_with_no_upgrade_to_report_still_offers_one()
+    {
+        var cluster = ClusterOn10().Throws(
+            "GetClusterUpgradeProgressAsync",
+            new Microsoft.ServiceFabric.Common.Exceptions.ServiceFabricException("No upgrade yet.", FabricErrorCodes.FABRIC_E_FABRIC_VERSION_NOT_FOUND, false));
+
+        var result = await Run(Session(cluster), "actions", "cluster");
+
+        Assert.Equal((0, ""), (result.Code, result.Error));
+        Assert.Contains("cluster.upgrade ", result.Out);
+        Assert.DoesNotContain("upgrade.rollback ", result.Out);
+    }
+
     [Theory]
     [InlineData(new[] { "run", "a", "--wait", "e" }, 600, new[] { "run", "a", "e" })]
     [InlineData(new[] { "run", "a", "--wait", "90s", "e" }, 90, new[] { "run", "a", "e" })]

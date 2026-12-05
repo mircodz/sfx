@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Sfx.Core;
 using Sfx.Core.Actions;
 using Sfx.Web;
 
@@ -94,10 +95,21 @@ internal static class ActionsCommand
         }
     }
 
-    /// <summary>The upgrade of the cluster or of an application, if there's one on record.</summary>
-    internal static async Task<UpgradeDto?> UpgradeAsync(UiSession s, Entity of, CancellationToken ct) => of is Entity.Application app
-        ? (await ApiReads.ApplicationAsync(s, app.Id, ct)).Upgrade
-        : (await ApiReads.UpgradesAsync(s, ct)).FirstOrDefault(u => u.Kind == "cluster");
+    /// <summary>
+    /// The upgrade of the cluster or of an application, if there's one on record. The cluster's is read alone, as some
+    /// versions can't report one before its first upgrade.
+    /// </summary>
+    internal static async Task<UpgradeDto?> UpgradeAsync(UiSession s, Entity of, CancellationToken ct)
+    {
+        if (of is Entity.Application app)
+        {
+            return (await ApiReads.ApplicationAsync(s, app.Id, ct)).Upgrade;
+        }
+        return await s.Inspector.FindClusterUpgradeAsync(ct) is { } progress
+            && new UpgradeRow("cluster", "cluster", null, "", UpgradeReport.From(progress)) is { StartedUtc: not null } row
+                ? Dto.Upgrade(row, Api.UpgradeActions(s, row))
+                : null;
+    }
 
     internal static async Task<CodePackageDto> CodePackageAsync(UiSession s, Entity.CodePackage c, CancellationToken ct)
     {

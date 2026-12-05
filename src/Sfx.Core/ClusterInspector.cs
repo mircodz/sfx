@@ -155,6 +155,22 @@ public sealed class ClusterInspector(IServiceFabricClient client)
     public Task<ClusterUpgradeProgressObject> GetClusterUpgradeAsync(CancellationToken cancellationToken) =>
         client.Cluster.GetClusterUpgradeProgressAsync(cancellationToken: cancellationToken);
 
+    /// <summary>
+    /// The cluster's last upgrade; null when it has none to report, as some versions answer before its first upgrade
+    /// with nothing or a not-found error. Other failures still fail.
+    /// </summary>
+    public async Task<ClusterUpgradeProgressObject?> FindClusterUpgradeAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await GetClusterUpgradeAsync(cancellationToken);
+        }
+        catch (ServiceFabricException ex) when (ClusterQueries.IsGone(ex))
+        {
+            return null;
+        }
+    }
+
     /// <summary>The Service Fabric versions provisioned for a cluster upgrade, in no particular order.</summary>
     public async Task<IReadOnlyList<string>> GetProvisionedCodeVersionsAsync(CancellationToken cancellationToken) =>
         (await client.Cluster.GetProvisionedFabricCodeVersionInfoListAsync(cancellationToken: cancellationToken))

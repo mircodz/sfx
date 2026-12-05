@@ -91,9 +91,11 @@ internal static class WaitCommand
         {
             var report = of is Entity.Application app
                 ? UpgradeReport.From(await s.Inspector.GetApplicationUpgradeAsync(app.Id, ct))
-                : UpgradeReport.From(await s.Inspector.GetClusterUpgradeAsync(ct));
-            following |= report.InProgress;
-            var (phase, detail) = following ? Settle.UpgradeOutcome(report) : Settle.UpgradeSince(report, matches: true, since);
+                : await s.Inspector.FindClusterUpgradeAsync(ct) is { } progress ? UpgradeReport.From(progress) : null;
+            following |= report?.InProgress == true;
+            var (phase, detail) = report is null ? (Running, "Waiting for the upgrade to start.")
+                : following ? Settle.UpgradeOutcome(report)
+                : Settle.UpgradeSince(report, matches: true, since);
             return phase == Running && !following && DateTime.UtcNow - since >= StartGrace ? (Done, "No upgrade in progress.") : (phase, detail);
         };
     }
