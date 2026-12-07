@@ -52,7 +52,7 @@ export function ImageStore() {
                                 .filter(Boolean)
                                 .join(" · ")}
                             onRefresh={listing.reload}
-                            updated={listing.at}
+                            updated={listing}
                             actions={
                                 !session?.readOnly && (
                                     <Button variant="primary" onClick={() => setUploading(true)}>

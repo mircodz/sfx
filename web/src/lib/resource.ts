@@ -1,9 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { ageOf } from "./age";
+import type { Age } from "./age";
 
 /** Bumped after every change (an action, power on or off) so every view on screen loads again. */
 export const RefreshContext = createContext({ generation: 0, bump: () => {} });
 
-export type Resource<T> = { data?: T; error?: string; loading: boolean; at?: Date; reload: () => void };
+/** `at` is when it was loaded; `age`, how old sfx ui said its data was. */
+export type Resource<T> = { data?: T; error?: string; loading: boolean; at?: Date; age?: Age; reload: () => void };
 
 const refreshMs = 10_000;
 
@@ -13,7 +16,7 @@ const refreshMs = 10_000;
  */
 export function useResource<T>(key: string, load: () => Promise<T>, poll = true): Resource<T> {
     const { generation } = useContext(RefreshContext);
-    const [state, setState] = useState<{ key: string; data?: T; error?: string; loading: boolean; at?: Date }>({ key, loading: true });
+    const [state, setState] = useState<{ key: string; data?: T; error?: string; loading: boolean; at?: Date; age?: Age }>({ key, loading: true });
     const [tick, setTick] = useState(0);
     const loadRef = useRef(load);
     loadRef.current = load;
@@ -27,7 +30,7 @@ export function useResource<T>(key: string, load: () => Promise<T>, poll = true)
         setState((s) => (s.key === key ? s : { key, loading: true }));
         loadRef
             .current()
-            .then((data) => live && setState({ key, data, loading: false, at: new Date() }))
+            .then((data) => live && setState({ key, data, loading: false, at: new Date(), age: ageOf(data) }))
             .catch((e: unknown) => live && setState((s) => ({ ...s, key, error: e instanceof Error ? e.message : String(e), loading: false })))
             .finally(() => {
                 if (!live || !poll) return;

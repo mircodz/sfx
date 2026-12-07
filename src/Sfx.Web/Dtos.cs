@@ -10,6 +10,7 @@ namespace Sfx.Web;
 /// <param name="EventStore">Whether the cluster runs the event store; without it there are no events to show.</param>
 /// <param name="RepairManager">Whether it runs the repair manager; without it there are no repair tasks.</param>
 /// <param name="FaultAnalysis">Whether it runs the Fault Analysis Service, which stopping nodes and restarting partitions need.</param>
+/// <param name="Notices">See <see cref="UiSession.Notices"/>.</param>
 /// <param name="ImageStore">
 /// Whether the image store can be browsed through the cluster: false only when the cluster refuses because its store
 /// isn't the native one (a file share or Azure blob storage).
@@ -27,7 +28,10 @@ public sealed record SessionDto(
     string? Color,
     bool RepairManager,
     bool FaultAnalysis,
+    IReadOnlyList<NoticeDto> Notices,
     bool ImageStore = true);
+
+public sealed record NoticeDto(long Id, string Text, bool Error);
 
 public sealed record EvaluationDto(int Depth, string Kind, string Health, string Description);
 

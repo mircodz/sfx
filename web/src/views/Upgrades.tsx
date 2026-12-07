@@ -29,7 +29,7 @@ export function Upgrades() {
                             title="Upgrades"
                             summary={`${plural(all.length, "upgrade")} · ${running.length} running`}
                             onRefresh={upgrades.reload}
-                            updated={upgrades.at}
+                            updated={upgrades}
                         />
                         <Section label="Cluster and applications">
                             {all.length === 0 && <Empty>Nothing on this cluster has been upgraded yet.</Empty>}

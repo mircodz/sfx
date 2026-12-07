@@ -77,7 +77,7 @@ export function Replicas() {
                             title={scope ? `Replicas ${scope}` : "Replicas"}
                             summary={`${plural(scoped.length, "replica")} · ${plural(new Set(scoped.map((r) => r.partitionId)).size, "partition")}`}
                             onRefresh={replicas.reload}
-                            updated={replicas.at}
+                            updated={replicas}
                             actions={
                                 scope && (
                                     <Button

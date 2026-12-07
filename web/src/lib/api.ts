@@ -26,7 +26,8 @@ import type {
     ServiceSettingsInfo,
     StoreListing,
 } from "./types";
-import { observe, shownConnection } from "./connection";
+import { dated, readAge } from "./age";
+import { observe, observeNotice, shownConnection } from "./connection";
 
 // sfx ui opens /?token=…; keep the token for this tab and strip only it from the address bar.
 const tokenKey = "sfx-token";
@@ -61,11 +62,12 @@ async function send<T>(path: string, init: RequestInit, failed: string): Promise
         throw new ApiError("sfx ui isn't answering. Check that it's still running.", 0);
     }
     observe(response.headers.get(sessionHeader));
+    observeNotice(Number(response.headers.get("X-Sfx-Notice") ?? 0));
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
         throw new ApiError(data.error ?? `${failed} (${response.status}).`, response.status);
     }
-    return data as T;
+    return dated(data as T, readAge(response.headers));
 }
 
 /** No Content-Type: the browser sets the multipart boundary itself. */

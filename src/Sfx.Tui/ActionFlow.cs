@@ -318,8 +318,11 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
     {
         var task = shell.Activity.Start(Context, title);
         var runner = Runner();
+        // Taken before the work is queued, so switching away meanwhile can't close the session.
+        var lease = session.Cluster.Lease();
         _ = Task.Run(async () =>
         {
+            using var held = lease;
             try
             {
                 await FollowAsync(await runner(action, target, inputs), task);
@@ -339,8 +342,11 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
     {
         var task = shell.Activity.Start(Context, title);
         var runner = Runner();
+        // Between steps no operation holds the session; taken before the work is queued.
+        var lease = session.Cluster.Lease();
         _ = Task.Run(async () =>
         {
+            using var held = lease;
             for (var i = 0; i < targets.Count; i++)
             {
                 var target = targets[i];
@@ -501,8 +507,11 @@ internal sealed class ActionFlow(Shell shell, ActionSession session) : IActionHo
     private void StartUpload(string title, string folder, string to, (string Name, string Version)? provision, LocalPackage? package)
     {
         var task = shell.Activity.Start(Context, title);
+        // Until the upload's operation holds the session; taken before the work is queued.
+        var lease = session.Cluster.Lease();
         _ = Task.Run(async () =>
         {
+            using var held = lease;
             try
             {
                 if (provision is var (name, version))

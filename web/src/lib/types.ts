@@ -24,6 +24,8 @@ export interface Session {
     folder?: string;
     label?: string;
     color?: FolderColor;
+    /** What the connection had to say since (newest last), e.g. a sign-in prompt or that it was lost. */
+    notices: { id: number; text: string; error: boolean }[];
 }
 
 export type FolderColor = "success" | "warning" | "danger" | "accent" | "neutral";
@@ -42,6 +44,8 @@ export interface ClusterContext {
     /** From the nearest folder that sets one, e.g. "PROD". */
     label?: string;
     color?: FolderColor;
+    /** Whether sfx ui kept its connection, so switching to it is immediate. */
+    kept: boolean;
 }
 
 export interface Folder {

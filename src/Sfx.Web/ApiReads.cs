@@ -32,7 +32,7 @@ internal static class ApiReads
 
     /// <summary>With why each unhealthy one is.</summary>
     public static async Task<IReadOnlyList<NodeDto>> NodesAsync(UiSession s, CancellationToken ct) =>
-        await ApiReasons.NodesAsync(s, (await s.Queries.GetNodesAsync(ct)).Select(n => Node(s, n)).ToList(), ct);
+        await ApiReasons.NodesAsync(s, (await s.GetNodesAsync(ct)).Select(n => Node(s, n)).ToList(), ct);
 
     public static async Task<NodeDetailDto> NodeAsync(UiSession s, string name, CancellationToken ct)
     {
@@ -60,7 +60,7 @@ internal static class ApiReads
 
     /// <summary>With why each unhealthy one is.</summary>
     public static async Task<IReadOnlyList<ApplicationDto>> ApplicationsAsync(UiSession s, CancellationToken ct) =>
-        await ApiReasons.ApplicationsAsync(s, (await s.Queries.GetApplicationsAsync(ct)).Select(Dto.Application).ToList(), ct);
+        await ApiReasons.ApplicationsAsync(s, (await s.GetApplicationsAsync(ct)).Select(Dto.Application).ToList(), ct);
 
     public static async Task<ApplicationDetailDto> ApplicationAsync(UiSession s, string appId, CancellationToken ct)
     {

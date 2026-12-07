@@ -1,5 +1,6 @@
 import { api } from "../lib/api";
 import { natural, plural } from "../lib/format";
+import { useOfferRefresh } from "../lib/pageRefresh";
 import { useResource } from "../lib/resource";
 import { href } from "../lib/router";
 import type { ClusterReplica } from "../lib/types";
@@ -13,6 +14,7 @@ const letter = (role: string) => (role === "Primary" ? "P" : role === "Instance"
 /** Shows imbalance, partitions short of replicas, and what a node going down would cost. */
 export function Placement({ appId, serviceId }: { appId: string; serviceId: string }) {
     const replicas = useResource(`service-replicas:${serviceId}`, () => api.serviceReplicas(appId, serviceId));
+    useOfferRefresh(replicas.reload, replicas);
     return (
         <Load resource={replicas} shape="rows">
             {(all) => {

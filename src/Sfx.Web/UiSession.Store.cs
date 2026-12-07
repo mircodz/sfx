@@ -4,73 +4,31 @@ namespace Sfx.Web;
 
 public sealed partial class UiSession
 {
-    private static readonly TimeSpan FolderSizeLifetime = TimeSpan.FromSeconds(60);
-
-    private Cached<IReadOnlyList<ImageStorePackage>>? _storePackages;
-
     /// <summary>Top-level folders holding a package; cached because it costs a call per folder.</summary>
     internal Task<IReadOnlyList<ImageStorePackage>> GetStorePackagesAsync(CancellationToken cancellationToken) =>
-        LazyInitializer.EnsureInitialized(ref _storePackages, () => new Cached<IReadOnlyList<ImageStorePackage>>(
-            TimeSpan.FromSeconds(30),
-            ct => ImageStore.GetPackagesAsync(ct)))
-            .GetAsync(cancellationToken);
-
-    private readonly Lock _sizesLock = new();
-    private readonly Dictionary<string, (DateTime At, Task<long?> Load)> _folderSizes = [];
+        Cache.GetAsync(Freshness.Store, nameof(ImageStorePackage), ImageStore.GetPackagesAsync, cancellationToken);
 
     /// <summary>Null when the cluster can't say; a missing folder is a not-found <see cref="SfxException"/> and isn't kept.</summary>
     internal Task<long?> GetFolderSizeAsync(string path, CancellationToken cancellationToken)
     {
-        var key = ImageStore.Normalize(path);
-        var now = DateTime.UtcNow;
-        Task<long?> load;
-        lock (_sizesLock)
-        {
-            foreach (var stale in _folderSizes.Where(kv => kv.Value.Load.IsCompleted && now - kv.Value.At >= FolderSizeLifetime).Select(kv => kv.Key).ToList())
-            {
-                _folderSizes.Remove(stale);
-            }
-            if (!_folderSizes.TryGetValue(key, out var entry) || entry.Load.IsFaulted || entry.Load.IsCanceled)
-            {
-                entry = (now, Task.Run(async () =>
-                {
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-                    try
-                    {
-                        return (long?)await ImageStore.GetFolderSizeAsync(key, timeout.Token);
-                    }
-                    catch (Exception ex) when (ex is not SfxException { Kind: ErrorKind.NotFound } && !timeout.IsCancellationRequested)
-                    {
-                        return null;
-                    }
-                }));
-                _folderSizes[key] = entry;
-            }
-            load = entry.Load;
-        }
-        return load.WaitAsync(cancellationToken);
+        var key = FolderSizeKey(path);
+        return Cache.GetAsync(Freshness.FolderSize, key, ct => FolderSizeAsync(key.Path, ct), cancellationToken);
     }
 
-    /// <summary>A size loaded within the last minute, without asking the cluster; null otherwise.</summary>
-    internal long? KnownFolderSize(string path)
-    {
-        lock (_sizesLock)
-        {
-            return _folderSizes.TryGetValue(ImageStore.Normalize(path), out var entry)
-                && entry.Load.IsCompletedSuccessfully
-                && DateTime.UtcNow - entry.At < FolderSizeLifetime
-                    ? entry.Load.Result
-                    : null;
-        }
-    }
+    /// <summary>A size read within its freshness, without asking the cluster; null otherwise.</summary>
+    internal long? KnownFolderSize(string path) => Cache.TryPeek(Freshness.FolderSize, FolderSizeKey(path), out long? size) ? size : null;
 
-    /// <summary>Called after a change so packages and sizes aren't served from before it.</summary>
-    private void ForgetStore()
+    private static (string Kind, string Path) FolderSizeKey(string path) => ("folder size", ImageStore.Normalize(path));
+
+    private async Task<long?> FolderSizeAsync(string path, CancellationToken cancellationToken)
     {
-        _storePackages?.Invalidate();
-        lock (_sizesLock)
+        try
         {
-            _folderSizes.Clear();
+            return await ImageStore.GetFolderSizeAsync(path, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not SfxException { Kind: ErrorKind.NotFound } && !cancellationToken.IsCancellationRequested)
+        {
+            return null;
         }
     }
 
@@ -108,14 +66,4 @@ public sealed partial class UiSession
             return null;
         }
     }
-
-    private StaleCache<IReadOnlyList<SearchHit>>? _searchIndex;
-
-    /// <summary>Every node, application and service to search, refreshed in the background.</summary>
-    internal Task<IReadOnlyList<SearchHit>> GetSearchIndexAsync(CancellationToken cancellationToken) =>
-        LazyInitializer.EnsureInitialized(ref _searchIndex, () => new StaleCache<IReadOnlyList<SearchHit>>(
-            TimeSpan.FromSeconds(30),
-            ct => Overview.GetSearchIndexAsync(ct),
-            TimeSpan.FromMinutes(2)))
-            .GetAsync(cancellationToken);
 }

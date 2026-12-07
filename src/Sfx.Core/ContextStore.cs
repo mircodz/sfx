@@ -146,6 +146,13 @@ public sealed class ContextStore
         _changes.Clear();
     }
 
+    /// <summary>Reads the file again, so edits made elsewhere are seen; changes not yet saved are kept.</summary>
+    public void Reload()
+    {
+        var disk = File.Exists(Path) ? File.ReadAllText(Path) : "";
+        _root = TomlSerializer.Deserialize<TomlTable>(Merge(disk, _changes)) ?? new TomlTable();
+    }
+
     /// <summary>
     /// The changes applied to <paramref name="toml"/> as text. If the edited text doesn't come out meaning what the
     /// changes do to its model (a layout the edits don't handle, like inline tables), the model is written out instead.

@@ -49,7 +49,7 @@ export function NodeDetail({ name }: { name: string }) {
                             crumbs={[{ label: "Nodes", href: href.nodes }]}
                             status={n.health}
                             onRefresh={node.reload}
-                            updated={node.at}
+                            updated={node}
                             actions={<ActionGroup actions={n.actions} label="Node actions" />}
                         />
                         <Tabs

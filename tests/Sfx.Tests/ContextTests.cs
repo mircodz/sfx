@@ -185,6 +185,24 @@ public sealed class ContextStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_reload_sees_what_was_written_to_the_file_and_keeps_what_is_not_saved()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        File.WriteAllText(_path, Commented);
+        var store = ContextStore.Load(_path);
+        store.Set(new ClusterContext("mine", "https://mine:19080", [], new AuthOptions()));
+
+        var other = ContextStore.Load(_path);
+        other.Set(other.Find("dev")! with { Endpoint = "devbox", ReadOnly = true });
+        other.Save();
+        store.Reload();
+
+        Assert.Equal(("devbox", true), (store.Find("dev")!.Endpoint, store.Find("dev")!.ReadOnly));
+        Assert.NotNull(store.Find("mine"));
+        Assert.Null(ContextStore.Load(_path).Find("mine"));
+    }
+
+    [Fact]
     public void A_save_keeps_what_was_written_to_the_file_since_the_load()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);

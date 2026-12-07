@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useOfferRefresh } from "../lib/pageRefresh";
+import type { Updated } from "../lib/pageRefresh";
 import type { Status } from "../lib/types";
 import { Icon } from "./Icon";
 import { Pill } from "./Pill";
@@ -23,7 +24,7 @@ export function PageHeader({
     status?: Status;
     onRefresh?: () => void;
     /** Shown next to the refresh button in the top bar. */
-    updated?: Date;
+    updated?: Updated;
     actions?: ReactNode;
 }) {
     useOfferRefresh(onRefresh, updated);

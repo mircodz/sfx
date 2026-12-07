@@ -203,15 +203,17 @@ function ContextRow({
     onConnect: (name: string) => void;
     onDismiss: () => void;
 }) {
+    // Its kept connection failed its check: selecting it again reconnects.
+    const lost = current && !!connecting?.error;
     return (
         <div className={`row context-row ${current ? "current" : ""}`}>
             <button
                 type="button"
                 className="row-summary"
-                disabled={current || busy}
+                disabled={(current && !lost) || busy}
                 aria-current={current ? "true" : undefined}
                 onClick={() => onConnect(c.name)}
-                title={current ? "Connected" : `Connect to ${c.name}`}
+                title={lost ? `Reconnect to ${c.name}` : current ? "Connected" : `Connect to ${c.name}`}
             >
                 <Icon name="server-2" className="row-icon" />
                 <span className="row-main">
@@ -224,7 +226,22 @@ function ContextRow({
                     </span>
                 </span>
                 <ContextLabel label={c.label} color={c.color} />
-                {current ? <span className="pill tone-accent">Connected</span> : connecting && !connecting.error ? <span className="pill tone-neutral">Connecting</span> : <Icon name="chevron-right" className="row-chevron" />}
+                {lost ? (
+                    <span className="pill tone-danger">Lost</span>
+                ) : current ? (
+                    <span className="pill tone-accent">Connected</span>
+                ) : connecting && !connecting.error ? (
+                    <span className="pill tone-neutral">Connecting</span>
+                ) : (
+                    <>
+                        {c.kept && (
+                            <span className="context-kept" title="Still connected, so switching to it is immediate">
+                                Connected
+                            </span>
+                        )}
+                        <Icon name="chevron-right" className="row-chevron" />
+                    </>
+                )}
             </button>
             {connecting && (
                 <div className="row-details">

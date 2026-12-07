@@ -1,5 +1,6 @@
 import { api } from "../lib/api";
 import { metricName, number, plural } from "../lib/format";
+import { useOfferRefresh } from "../lib/pageRefresh";
 import { useResource } from "../lib/resource";
 import { href } from "../lib/router";
 import { Link } from "../ui/Button";
@@ -11,6 +12,7 @@ import { Limited } from "../ui/ShowMore";
 /** Per metric: the cluster's total against its capacity, then each node. */
 export function LoadView() {
     const load = useResource("load:nodes", () => api.load(true));
+    useOfferRefresh(load.reload, load);
     return (
         <Load resource={load} shape="rows">
             {(d) =>

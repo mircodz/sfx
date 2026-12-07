@@ -38,7 +38,7 @@ export function Types() {
                             title="Application types"
                             summary={[plural(new Set(all.map((t) => t.name)).size, "type"), plural(all.length, "version"), unused ? `${unused} unused` : null].filter(Boolean).join(" · ")}
                             onRefresh={types.reload}
-                            updated={types.at}
+                            updated={types}
                             actions={
                                 !session?.readOnly && (
                                     <Button variant="primary" onClick={() => setProvisioning(true)}>

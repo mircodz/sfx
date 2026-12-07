@@ -47,8 +47,9 @@ export function ServiceDetail({ appId, serviceId }: { appId: string; serviceId: 
                                 { label: appName, href: href.app(appId) },
                             ]}
                             status={s.health}
-                            onRefresh={service.reload}
-                            updated={service.at}
+                            // The Placement tab offers its own.
+                            onRefresh={tab === "placement" ? undefined : service.reload}
+                            updated={tab === "placement" ? undefined : service}
                             actions={<ActionGroup actions={d.actions} context={{ service: { appId, serviceId } }} label="Service actions" />}
                         />
                         <Tabs

@@ -10,11 +10,12 @@ namespace Sfx.Web;
 public sealed partial class UiSession(ClusterSession session, ActionLog log, string version, ResolvedContext? resolved = null)
     : ActionSession(session, log)
 {
-    /// <summary>This connection, as tabs know it: a switch, even back to the same context, makes a new one.</summary>
+    /// <summary>This connection, as tabs know it: switching back to it keeps it, a new connection to the same context doesn't.</summary>
     public string Id { get; } = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
 
-    public string? Label => resolved?.Label;
-    public string? Color => resolved?.Color;
+    private ResolvedContext? _resolved = resolved;
+    public string? Label => _resolved?.Label;
+    public string? Color => _resolved?.Color;
     public DeployedQueries Deployed { get; } = new(session.Queries.Client);
     public UpgradeQueries Upgrades { get; } = new(session.Queries);
     public EventQueries Events { get; } = new(session.Queries);
@@ -22,7 +23,56 @@ public sealed partial class UiSession(ClusterSession session, ActionLog log, str
     public string Version => version;
 
     /// <summary>Whether the riskiest actions are offered; starts as the context says, then toggled from the browser.</summary>
-    public bool Power { get; set; } = !session.Context.ReadOnly && session.Context.Power;
+    public bool Power { get; set; } = SavedPower(session.Context);
+
+    /// <summary>Switched to again: power as saved, and its folder's label and color as they are now.</summary>
+    internal void Reset(ResolvedContext resolved)
+    {
+        _resolved = resolved;
+        Power = SavedPower(resolved.Context);
+    }
+
+    private static bool SavedPower(ClusterContext context) => !context.ReadOnly && context.Power;
+
+    private static long s_notices;
+    private readonly Lock _noticesLock = new();
+    private readonly List<NoticeDto> _notices = [];
+
+    /// <summary>The last few things said about this connection, e.g. a sign-in code or that it was lost; a tab shows each once.</summary>
+    public IReadOnlyList<NoticeDto> Notices
+    {
+        get
+        {
+            lock (_noticesLock)
+            {
+                return [.. _notices];
+            }
+        }
+    }
+
+    /// <summary>The newest notice's id, 0 for none; ids grow across connections, so a tab tells which it hasn't shown.</summary>
+    public long LatestNotice
+    {
+        get
+        {
+            lock (_noticesLock)
+            {
+                return _notices.Count > 0 ? _notices[^1].Id : 0;
+            }
+        }
+    }
+
+    internal void Notice(string text, bool error)
+    {
+        lock (_noticesLock)
+        {
+            _notices.Add(new NoticeDto(Interlocked.Increment(ref s_notices), text, error));
+            if (_notices.Count > 10)
+            {
+                _notices.RemoveAt(0);
+            }
+        }
+    }
 
     public async Task<bool> HasEventStoreAsync(CancellationToken cancellationToken) =>
         (await GetSystemServicesAsync(cancellationToken)).EventStore;
@@ -43,56 +93,19 @@ public sealed partial class UiSession(ClusterSession session, ActionLog log, str
         }
     }
 
-    private static readonly TimeSpan ServiceReplicasLifetime = TimeSpan.FromSeconds(15);
-
-    private readonly StaleCache<IReadOnlyList<ClusterReplicaDto>> _replicas =
-        new(TimeSpan.FromMinutes(2), ct => ClusterReplicas.LoadAsync(session.Queries, ct));
-
-    /// <summary>
-    /// One walk serves every tab; once stale, the last walk is still served while a new one runs in the background, so
-    /// a slow walk never holds up a poll.
-    /// </summary>
+    /// <summary>One walk serves every tab; while a newer one runs, the last is served, so a slow walk never holds up a poll.</summary>
     public Task<IReadOnlyList<ClusterReplicaDto>> GetClusterReplicasAsync(CancellationToken cancellationToken) =>
-        _replicas.GetAsync(cancellationToken);
-
-    private readonly Lock _serviceReplicasLock = new();
-    private readonly Dictionary<string, (DateTime At, Task<IReadOnlyList<ClusterReplicaDto>> Load)> _serviceReplicas = [];
+        Cache.GetAsync(Freshness.Walk, nameof(GetClusterReplicasAsync), ct => ClusterReplicas.LoadAsync(Queries, ct), cancellationToken);
 
     /// <summary>Shared by every tab.</summary>
-    public Task<IReadOnlyList<ClusterReplicaDto>> GetServiceReplicasAsync(string applicationId, string serviceId, CancellationToken cancellationToken)
-    {
-        var now = DateTime.UtcNow;
-        Task<IReadOnlyList<ClusterReplicaDto>> load;
-        lock (_serviceReplicasLock)
-        {
-            foreach (var stale in _serviceReplicas.Where(kv => kv.Value.Load.IsCompleted && now - kv.Value.At >= ServiceReplicasLifetime).Select(kv => kv.Key).ToList())
-            {
-                _serviceReplicas.Remove(stale);
-            }
-
-            var key = $"{applicationId}\n{serviceId}";
-            // A failed load isn't kept, so the next poll asks again.
-            if (!_serviceReplicas.TryGetValue(key, out var entry) || entry.Load.IsFaulted || entry.Load.IsCanceled)
-            {
-                entry = (now, Task.Run(async () =>
-                {
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-                    return await ClusterReplicas.LoadServiceAsync(Queries, applicationId, serviceId, timeout.Token);
-                }));
-                _serviceReplicas[key] = entry;
-            }
-            load = entry.Load;
-        }
-        return load.WaitAsync(cancellationToken);
-    }
+    public Task<IReadOnlyList<ClusterReplicaDto>> GetServiceReplicasAsync(string applicationId, string serviceId, CancellationToken cancellationToken) =>
+        Cache.GetAsync(
+            Freshness.Replicas,
+            (nameof(GetServiceReplicasAsync), applicationId, serviceId),
+            ct => ClusterReplicas.LoadServiceAsync(Queries, applicationId, serviceId, ct),
+            cancellationToken);
 
     private readonly byte[] _signingKey = RandomNumberGenerator.GetBytes(32);
-
-    protected override void Changed()
-    {
-        ForgetUpgrades();
-        ForgetStore();
-    }
 
     /// <summary>A MAC over an action and its target, keyed per run, so the browser can hand both back but not change them.</summary>
     public string Sign(string actionId, IReadOnlyDictionary<string, string> target)

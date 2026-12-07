@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Cellar.Text;
 using Sfx.Core;
 using Sfx.Core.Actions;
@@ -8,6 +9,16 @@ namespace Sfx.Tui;
 /// <summary>Switching contexts: each connection gets its own session, pages and actions.</summary>
 internal sealed partial class Shell
 {
+    // One per connection, so an action started on a kept one can still run once switched away and back, and switching
+    // back finds its pages as they were; dropped once the pool closes the connection.
+    private readonly ConditionalWeakTable<ClusterSession, Workspace> _workspaces = [];
+
+    /// <summary>A connection's session, actions and pages, and the pages shown on it when last switched away, bottom first.</summary>
+    private sealed record Workspace(ActionSession Session, ActionFlow Flow, Views Views)
+    {
+        public IReadOnlyList<IResourceView> Shown { get; set; } = [];
+    }
+
     private void SwitchContext(string? name)
     {
         if (name is null)
@@ -59,28 +70,42 @@ internal sealed partial class Shell
         return _readOnly ? resolved with { Context = resolved.Context with { ReadOnly = true, Power = false } } : resolved;
     }
 
-    /// <summary>Connects to a saved context, read-only if its folder or <c>--readonly</c> says so.</summary>
+    /// <summary>
+    /// Switches to a saved context, as the file says now, read-only if its folder or <c>--readonly</c> says so: at once if
+    /// the pool kept its connection.
+    /// </summary>
     private void Connect(ClusterContext saved)
     {
-        var context = Resolve(saved).Context;
+        _store.Reload();
+        if (_store.Find(saved.Name) is not { } now)
+        {
+            Warn($"no context named '{saved.Name}'");
+            return;
+        }
+        var context = Resolve(now).Context;
         _connecting?.Cancel();
         var connecting = _connecting = new CancellationTokenSource();
+        var connect = _pool.GetAsync(context, NotifyAsync, connecting.Token);
+        if (connect.IsCompletedSuccessfully)
+        {
+            _connecting = null;
+            Use(connect.Result, context.Power);
+            return;
+        }
         var message = _dialogs.Say($"connecting to {context.Name}…");
 
         _ = Task.Run(async () =>
         {
             try
             {
-                var session = await _connector.ConnectAsync(context, NotifyAsync, connecting.Token);
+                var session = await connect;
                 Post(() =>
                 {
-                    if (_connecting != connecting)
+                    if (_connecting == connecting)
                     {
-                        return;
+                        _connecting = null;
+                        Use(session, context.Power);
                     }
-                    _connecting = null;
-                    _dialogs.Clear(message);
-                    Use(session);
                 });
             }
             catch (Exception) when (connecting.IsCancellationRequested)
@@ -97,17 +122,40 @@ internal sealed partial class Shell
                     }
                 });
             }
+            finally
+            {
+                // Also when overtaken: a switch to a kept connection says nothing in its place.
+                Post(() => _dialogs.Clear(message));
+            }
         });
     }
 
-    /// <summary>Switches to a connected session; internal so tests can switch without a cluster.</summary>
-    internal void Use(ClusterSession session)
+    /// <summary>The kept connection in use failed its check: says so as a failed connect does; switching to it again reconnects.</summary>
+    private void OnLost(ClusterSession cluster, Exception ex)
     {
-        Attach(session);
+        // While switching away from it, the switch says how it went.
+        if (_session.Cluster == cluster && _connecting is null)
+        {
+            Error($"Lost {cluster.Context.Name}: {ClusterConnector.Describe(ex).TrimEnd('.')}. Switch to it again to reconnect.");
+        }
+    }
+
+    /// <summary>
+    /// Switches to a connected session, with power as its context is saved, on the pages it showed last or else its nodes;
+    /// internal so tests can switch without a cluster.
+    /// </summary>
+    internal void Use(ClusterSession session, bool power)
+    {
+        _pool.Use(session);
+        if (_workspaces.TryGetValue(_session.Cluster, out var left))
+        {
+            left.Shown = Pages;
+        }
+        var shown = Attach(session, power).Shown;
         _summary.Content = StyledText.Empty();
         _summaryAt = default;
         _store.Active = session.Context.Name;
-        ShowRoot(_views.Nodes());
+        Show(shown is [] ? [_views.Nodes()] : shown, replace: true);
         try
         {
             _store.Save();
@@ -118,26 +166,37 @@ internal sealed partial class Shell
         }
     }
 
-    /// <summary>Its actions work on the session's pages and actions, which know nothing of what came before.</summary>
+    /// <summary>Its actions work on the session's own pages and actions, which know nothing of other sessions.</summary>
     [MemberNotNull(nameof(_session), nameof(_flow), nameof(_views))]
-    private void Attach(ClusterSession session)
+    private Workspace Attach(ClusterSession session, bool power)
     {
-        _session = new ActionSession(session, _log);
-        _power = session.Context.Power;
-        _flow = new ActionFlow(this, _session);
-        _views = new Views(_session, _flow);
+        var workspace = _workspaces.GetValue(session, Open);
+        _session = workspace.Session;
+        _flow = workspace.Flow;
+        _views = workspace.Views;
+        _power = power;
         // Read now, so the actions that depend on them are offered by the time they're asked for.
         _ = _session.GetSystemServicesAsync(CancellationToken.None);
         _ = _session.ClusterUpgrades.IsAzureManagedAsync(CancellationToken.None);
+        return workspace;
     }
 
-    /// <summary>An action changed the cluster: what's shown of it is read again, if it's still the one shown.</summary>
+    private Workspace Open(ClusterSession cluster)
+    {
+        var session = new ActionSession(cluster, _log);
+        var flow = new ActionFlow(this, session);
+        return new Workspace(session, flow, new Views(session, flow));
+    }
+
+    /// <summary>An action changed the cluster: its pages forget what they read for actions, and what's shown is read again if it's of that cluster.</summary>
     internal void Changed(ActionSession session)
     {
+        if (_workspaces.TryGetValue(session.Cluster, out var workspace))
+        {
+            workspace.Views.ActionChanged();
+        }
         if (session == _session)
         {
-            _views.StoreChanged();
-            _views.ActionChanged();
             Refresh();
         }
     }

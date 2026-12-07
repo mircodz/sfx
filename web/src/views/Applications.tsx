@@ -2,6 +2,7 @@ import { api } from "../lib/api";
 import { count, plural } from "../lib/format";
 import { healthFilters, matches } from "../lib/health";
 import type { HealthFilter } from "../lib/health";
+import type { Updated } from "../lib/pageRefresh";
 import { useResource } from "../lib/resource";
 import { href, useQueryParam } from "../lib/router";
 import type { Application } from "../lib/types";
@@ -15,10 +16,10 @@ import { SearchBox, Toolbar } from "../ui/Toolbar";
 
 export function Applications() {
     const apps = useResource("apps", api.applications);
-    return <Load resource={apps}>{(all) => <ApplicationList all={all} reload={apps.reload} at={apps.at} />}</Load>;
+    return <Load resource={apps}>{(all) => <ApplicationList all={all} reload={apps.reload} updated={apps} />}</Load>;
 }
 
-function ApplicationList({ all, reload, at }: { all: Application[]; reload: () => void; at?: Date }) {
+function ApplicationList({ all, reload, updated }: { all: Application[]; reload: () => void; updated: Updated }) {
     const [filter, setFilter] = useQueryParam<HealthFilter>("health", "All");
     const [search, setSearch] = useQueryParam("q", "");
     const q = search.toLowerCase();
@@ -32,7 +33,7 @@ function ApplicationList({ all, reload, at }: { all: Application[]; reload: () =
             <h2 className="sr-only">
                 {plural(all.length, "application")}, {errors} with errors and {warnings} with warnings.
             </h2>
-            <PageHeader title="Applications" summary={[plural(all.length, "application"), errors ? plural(errors, "error") : null, warnings ? plural(warnings, "warning") : null].filter(Boolean).join(" · ")} onRefresh={reload} updated={at} />
+            <PageHeader title="Applications" summary={[plural(all.length, "application"), errors ? plural(errors, "error") : null, warnings ? plural(warnings, "warning") : null].filter(Boolean).join(" · ")} onRefresh={reload} updated={updated} />
             <Toolbar>
                 <SearchBox value={search} onChange={setSearch} placeholder="Filter by name or type" />
                 <Chips label="Filter by health" options={healthFilters} value={filter} onChange={setFilter} />

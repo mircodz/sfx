@@ -4,7 +4,7 @@ using Microsoft.ServiceFabric.Common.Security;
 
 namespace Sfx.Core.Auth;
 
-public sealed class CertificateAuth(X509Certificate2 certificate, ServerIdentity server) : IClusterAuth
+public sealed class CertificateAuth(X509Certificate2 certificate, ServerIdentity server) : IClusterAuth, IDisposable
 {
     public X509Certificate2 Certificate => certificate;
 
@@ -12,6 +12,8 @@ public sealed class CertificateAuth(X509Certificate2 certificate, ServerIdentity
 
     public ServiceFabricClientBuilder Configure(ServiceFabricClientBuilder builder) =>
         builder.UseX509Security(_ => Task.FromResult<SecuritySettings>(new X509SecuritySettings(certificate, server.ToRemoteSettings())));
+
+    public void Dispose() => certificate.Dispose();
 }
 
 public sealed class CertificateAuthProvider : IClusterAuthProvider

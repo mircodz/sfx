@@ -147,6 +147,8 @@ internal static class ApiImageStore
         {
             throw SfxException.Refused("This context is read-only.");
         }
+        // The package may take minutes to arrive, and sfx ui may switch meanwhile.
+        using var lease = s.Cluster.Lease();
         if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
         {
             limit.MaxRequestBodySize = MaxUpload;
