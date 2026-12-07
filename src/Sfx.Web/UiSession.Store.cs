@@ -12,11 +12,11 @@ public sealed partial class UiSession
     internal Task<long?> GetFolderSizeAsync(string path, CancellationToken cancellationToken)
     {
         var key = FolderSizeKey(path);
-        return Cache.GetAsync(Freshness.Store, key, ct => FolderSizeAsync(key.Path, ct), cancellationToken);
+        return Cache.GetAsync(Freshness.FolderSize, key, ct => FolderSizeAsync(key.Path, ct), cancellationToken);
     }
 
     /// <summary>A size read within its freshness, without asking the cluster; null otherwise.</summary>
-    internal long? KnownFolderSize(string path) => Cache.TryPeek(Freshness.Store, FolderSizeKey(path), out long? size) ? size : null;
+    internal long? KnownFolderSize(string path) => Cache.TryPeek(Freshness.FolderSize, FolderSizeKey(path), out long? size) ? size : null;
 
     private static (string Kind, string Path) FolderSizeKey(string path) => ("folder size", ImageStore.Normalize(path));
 

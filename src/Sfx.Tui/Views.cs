@@ -17,7 +17,7 @@ public sealed partial class Views(ActionSession session, IActionHost host)
     private readonly DeployedQueries _deployed = new(session.Queries.Client);
 
     public IResourceView Nodes() =>
-        new ResourceView<NodeRow>("nodes", "nodes", session.Queries.GetNodesAsync, n => n.Name) { OnOpen = DeployedApplications, Empty = "no nodes" }
+        new ResourceView<NodeRow>("nodes", "nodes", session.GetNodesAsync, n => n.Name) { OnOpen = DeployedApplications, Empty = "no nodes" }
             .Describing(DescribeNode)
             .Acting(NodeActions())
             .Column("NAME", Constraint.Fill(2), n => Plain(n.Name), n => n.Name)
@@ -198,7 +198,7 @@ public sealed partial class Views(ActionSession session, IActionHost host)
     private Task<IReadOnlyList<ApplicationRow>> ApplicationsAsync(CancellationToken ct)
     {
         _serviceTypes.Refresh();
-        return session.Queries.GetApplicationsAsync(ct);
+        return session.GetApplicationsAsync(ct);
     }
 
     private Task<IReadOnlyList<ServiceRow>> ServicesAsync(ApplicationRow app, CancellationToken ct)

@@ -34,6 +34,46 @@ public sealed partial class UiSession(ClusterSession session, ActionLog log, str
 
     private static bool SavedPower(ClusterContext context) => !context.ReadOnly && context.Power;
 
+    private static long s_notices;
+    private readonly Lock _noticesLock = new();
+    private readonly List<NoticeDto> _notices = [];
+
+    /// <summary>The last few things said about this connection, e.g. a sign-in code or that it was lost; a tab shows each once.</summary>
+    public IReadOnlyList<NoticeDto> Notices
+    {
+        get
+        {
+            lock (_noticesLock)
+            {
+                return [.. _notices];
+            }
+        }
+    }
+
+    /// <summary>The newest notice's id, 0 for none; ids grow across connections, so a tab tells which it hasn't shown.</summary>
+    public long LatestNotice
+    {
+        get
+        {
+            lock (_noticesLock)
+            {
+                return _notices.Count > 0 ? _notices[^1].Id : 0;
+            }
+        }
+    }
+
+    internal void Notice(string text, bool error)
+    {
+        lock (_noticesLock)
+        {
+            _notices.Add(new NoticeDto(Interlocked.Increment(ref s_notices), text, error));
+            if (_notices.Count > 10)
+            {
+                _notices.RemoveAt(0);
+            }
+        }
+    }
+
     public async Task<bool> HasEventStoreAsync(CancellationToken cancellationToken) =>
         (await GetSystemServicesAsync(cancellationToken)).EventStore;
 

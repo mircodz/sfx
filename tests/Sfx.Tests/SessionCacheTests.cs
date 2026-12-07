@@ -156,6 +156,21 @@ public class SessionCacheTests
     }
 
     [Fact]
+    public async Task A_load_failing_after_it_was_forgotten_leaves_the_newer_value()
+    {
+        var first = new TaskCompletionSource<string>();
+        var stale = Get(_ => first.Task);
+        _cache.Forget(Short, "key");
+        Assert.Equal("load 1", await Get());
+
+        first.SetException(new TimeoutException());
+        await Assert.ThrowsAsync<TimeoutException>(() => stale);
+
+        Assert.Equal("load 1", await Get());
+        Assert.Equal(1, _loads);
+    }
+
+    [Fact]
     public async Task Peek_returns_what_is_fresh_without_reading()
     {
         Assert.False(_cache.TryPeek(Short, "key", out string _));

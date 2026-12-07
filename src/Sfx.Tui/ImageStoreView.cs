@@ -158,7 +158,7 @@ public sealed partial class Views
 
     private Task<long> FolderSizeAsync(string path) =>
         session.Cache.GetAsync(
-            Freshness.Store,
+            Freshness.FolderSize,
             ("folder size", ImageStore.Normalize(path)),
             ct => session.ImageStore.GetFolderSizeAsync(path, ct),
             CancellationToken.None);

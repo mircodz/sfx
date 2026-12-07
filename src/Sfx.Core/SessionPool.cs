@@ -70,9 +70,9 @@ public sealed class SessionPool : IDisposable
     }
 
     /// <summary>
-    /// The session for <paramref name="context"/>, which becomes the one in use. A kept one comes back at once, the task
-    /// already complete, and is checked in the background; otherwise it connects, sharing the connect with anyone asking for
-    /// the same context meanwhile.
+    /// The session for <paramref name="context"/>, pinned until <see cref="Use"/> commits the switch or another one starts.
+    /// A kept one comes back at once, the task already complete, and is checked in the background; otherwise it connects,
+    /// sharing the connect with anyone asking for the same context meanwhile.
     /// </summary>
     /// <param name="notify">Where sign-in messages go; for a shared connect, the first caller's.</param>
     /// <param name="cancellationToken">Stops waiting; the connect runs on, and its session is kept.</param>
@@ -91,7 +91,6 @@ public sealed class SessionPool : IDisposable
             GiveUp(key, load);
             throw;
         }
-        Use(session, key);
         if (kept)
         {
             _ = Task.Run(() => CheckAsync(session));
@@ -135,7 +134,7 @@ public sealed class SessionPool : IDisposable
         context.Auth,
         Options = context.Options.Keys
             .Order(StringComparer.OrdinalIgnoreCase)
-            .Select(key => (string[])[key.ToLowerInvariant(), .. context.Options.GetAll(key).Order(StringComparer.Ordinal)]),
+            .Select(key => (string[])[key.ToLowerInvariant(), .. context.Options.GetAll(key)]),
         context.ReadOnly,
     });
 
@@ -147,7 +146,7 @@ public sealed class SessionPool : IDisposable
         lock (_lock)
         {
             var pushedOut = cause.WasEvicted() || (key is not null && _pushingOut.Remove(key));
-            if (session is not null && Pinned(key, session))
+            if (session is not null && !Closable(key, session))
             {
                 _parked.Add((session, pushedOut));
                 if (!pushedOut)
@@ -161,6 +160,9 @@ public sealed class SessionPool : IDisposable
     }
 
     private bool Pinned(string? key, ClusterSession session) => !_disposed && (session.Leased || key == _switchingTo);
+
+    /// <summary>Whether <paramref name="session"/> may close now; if so, it takes no more leases. Called under the lock.</summary>
+    private bool Closable(string? key, ClusterSession session) => _disposed || (!Pinned(key, session) && session.TryClose());
 
     /// <summary>Takes back a session the cache pushed out while it was leased, or connects.</summary>
     private Task<ClusterSession?> LoadAsync(string key, ClusterContext context, Func<string, Task> notify) =>
@@ -233,11 +235,11 @@ public sealed class SessionPool : IDisposable
         return key;
     }
 
-    /// <summary>Leases <paramref name="session"/> as the one in use, releasing the one it replaces.</summary>
-    private void Use(ClusterSession session, string key)
+    /// <summary>The front end shows <paramref name="session"/>: leases it as the one in use, releasing the one it replaces.</summary>
+    public void Use(ClusterSession session)
     {
         var left = Interlocked.Exchange(ref _current, session.Lease());
-        Unpin(key);
+        Unpin(Key(session.Context));
         left?.Dispose();
     }
 
@@ -283,7 +285,7 @@ public sealed class SessionPool : IDisposable
         List<(ClusterSession Session, bool)> released;
         lock (_lock)
         {
-            released = _parked.FindAll(p => !Pinned(Key(p.Session.Context), p.Session));
+            released = _parked.FindAll(p => Closable(Key(p.Session.Context), p.Session));
             _parked.RemoveAll(released.Contains);
         }
         released.ForEach(p => Close(p.Session));

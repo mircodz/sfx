@@ -19,12 +19,16 @@ public sealed record Freshness(TimeSpan Fresh, TimeSpan Keep, bool Lasting = fal
     public static readonly Freshness Upgrades = new(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(10));
 
     /// <summary>Why something is unhealthy: a call each, so asked less often than what's polled.</summary>
-    public static readonly Freshness Health = new(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(10));
+    /// <remarks>No load timeout: a lookup waits its turn, then has its own (see <c>UiSession.ReasonTimeout</c>).</remarks>
+    public static readonly Freshness Health = new(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(10), LoadTimeout: Timeout.InfiniteTimeSpan);
 
     public static readonly Freshness Replicas = new(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(5));
 
-    /// <summary>The image store's packages, usage and folder sizes.</summary>
+    /// <summary>The image store's packages and usage.</summary>
     public static readonly Freshness Store = new(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5));
+
+    /// <summary>A folder's size: only while fresh, as what shows one doesn't ask again for a newer one.</summary>
+    public static readonly Freshness FolderSize = new(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
 
     /// <summary>Reads that walk every node or replica, which on a large cluster take minutes.</summary>
     public static readonly Freshness Walk = new(TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(30), LoadTimeout: TimeSpan.FromMinutes(10));
@@ -55,6 +59,9 @@ public sealed class SessionCache(TimeProvider? time = null)
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly ConcurrentDictionary<Freshness, IAsyncLoadingCache<Key, Entry>> _caches = new();
     private readonly ConcurrentDictionary<(Freshness, object), int> _loading = new();
+    private readonly Lock _lock = new();
+    // Each entry's latest load, so one that fails after the entry was dropped and loaded again leaves the new one be.
+    private readonly Dictionary<(Freshness, object), object> _owners = [];
 
     public async Task<T> GetAsync<T>(Freshness freshness, object key, Func<CancellationToken, Task<T>> load, CancellationToken cancellationToken) =>
         (await ReadAsync(freshness, key, load, cancellationToken)).Value;
@@ -89,18 +96,29 @@ public sealed class SessionCache(TimeProvider? time = null)
     {
         if (_caches.TryGetValue(freshness, out var cache))
         {
-            cache.Invalidate(Key.Of(key));
+            lock (_lock)
+            {
+                _owners.Remove((freshness, key));
+                cache.Invalidate(Key.Of(key));
+            }
         }
     }
 
     /// <summary>A change was made through sfx: what it may have changed is read again.</summary>
     public void Changed()
     {
-        foreach (var (freshness, cache) in _caches)
+        lock (_lock)
         {
-            if (!freshness.Lasting)
+            foreach (var id in _owners.Keys.Where(id => !id.Item1.Lasting).ToList())
             {
-                cache.InvalidateAll();
+                _owners.Remove(id);
+            }
+            foreach (var (freshness, cache) in _caches)
+            {
+                if (!freshness.Lasting)
+                {
+                    cache.InvalidateAll();
+                }
             }
         }
     }
@@ -131,6 +149,11 @@ public sealed class SessionCache(TimeProvider? time = null)
         CachedReads.Stop();
         var id = (freshness, key.Id);
         _loading.AddOrUpdate(id, 1, (_, n) => n + 1);
+        var owner = new object();
+        lock (_lock)
+        {
+            _owners[id] = owner;
+        }
         try
         {
             using var timeout = new CancellationTokenSource(freshness.LoadTimeout ?? DefaultLoadTimeout, _time);
@@ -139,11 +162,24 @@ public sealed class SessionCache(TimeProvider? time = null)
         catch when (!freshness.Lasting)
         {
             // Left alone, a failed reload keeps the old value; dropped, the next reader sees the failure instead.
-            Cache(freshness).Invalidate(key);
+            lock (_lock)
+            {
+                if (_owners.GetValueOrDefault(id) == owner)
+                {
+                    Cache(freshness).Invalidate(key);
+                }
+            }
             throw;
         }
         finally
         {
+            lock (_lock)
+            {
+                if (_owners.GetValueOrDefault(id) == owner)
+                {
+                    _owners.Remove(id);
+                }
+            }
             if (_loading.AddOrUpdate(id, 0, (_, n) => n - 1) == 0)
             {
                 _loading.TryRemove(new KeyValuePair<(Freshness, object), int>(id, 0));

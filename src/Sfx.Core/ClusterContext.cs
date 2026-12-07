@@ -21,8 +21,10 @@ public sealed record ClusterContext(
 /// <param name="auth">What the client was configured with.</param>
 public sealed class ClusterSession(ClusterContext context, Uri endpoint, ClusterQueries queries, IReadOnlyList<IClusterAuth>? auth = null) : IAsyncDisposable
 {
+    private readonly Lock _lock = new();
     private int _disposed;
     private int _leases;
+    private bool _closed;
 
     public ClusterContext Context => context;
 
@@ -38,10 +40,25 @@ public sealed class ClusterSession(ClusterContext context, Uri endpoint, Cluster
 
     /// <summary>Keeps the session open while work on it runs, whichever context is shown: a pool closes no leased session.</summary>
     /// <returns>Releases the lease when disposed.</returns>
+    /// <exception cref="ObjectDisposedException">A pool closed the session (see <see cref="TryClose"/>).</exception>
     public IDisposable Lease()
     {
-        Interlocked.Increment(ref _leases);
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            _leases++;
+        }
         return new Holder(this);
+    }
+
+    /// <summary>For a pool about to close the session: refuses every lease from now on, unless one is held: then false, and it stays open.</summary>
+    internal bool TryClose()
+    {
+        lock (_lock)
+        {
+            _closed = _leases == 0;
+            return _closed;
+        }
     }
 
     public ValueTask DisposeAsync() =>
@@ -69,7 +86,16 @@ public sealed class ClusterSession(ClusterContext context, Uri endpoint, Cluster
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _released, 1) == 0 && Interlocked.Decrement(ref session._leases) == 0)
+            if (Interlocked.Exchange(ref _released, 1) != 0)
+            {
+                return;
+            }
+            bool last;
+            lock (session._lock)
+            {
+                last = --session._leases == 0;
+            }
+            if (last)
             {
                 session.Released?.Invoke(session);
             }
@@ -120,10 +146,14 @@ public sealed class ClusterConnector
         var providers = Resolve(context);
         var endpoint = ClusterEndpoint.Parse(context.Endpoint, providers.Any(p => p.RequiresTls));
         var signIn = new AuthContext(context.Options, notify, interactive);
-        var auth = providers.Select(p => p.Create(signIn)).ToList();
+        var auth = new List<IClusterAuth>();
         IServiceFabricClient? client = null;
         try
         {
+            foreach (var provider in providers)
+            {
+                auth.Add(provider.Create(signIn));
+            }
             client = await ClusterClientFactory.CreateAsync(new ClusterConnection(endpoint, auth), cancellationToken);
             var queries = new ClusterQueries(client);
             // One real call, so auth and network errors surface here rather than on the first screen.

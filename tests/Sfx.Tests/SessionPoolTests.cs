@@ -32,7 +32,15 @@ public class SessionPoolTests
     private static ClusterContext Context(string name, bool readOnly = false) =>
         new(name, $"http://{name}:19080", [], new AuthOptions(), readOnly);
 
-    private Task<ClusterSession> Get(ClusterContext context) => _pool.GetAsync(context, _ => Task.CompletedTask, CancellationToken.None);
+    private Task<ClusterSession> Get(ClusterContext context) => Switch(_pool, context);
+
+    /// <summary>Gets the session for <paramref name="context"/> and uses it, as a front end does.</summary>
+    private static async Task<ClusterSession> Switch(SessionPool pool, ClusterContext context)
+    {
+        var session = await pool.GetAsync(context, _ => Task.CompletedTask, CancellationToken.None);
+        pool.Use(session);
+        return session;
+    }
 
     private Task<ClusterSession> Get(string name) => Get(Context(name));
 
@@ -64,7 +72,7 @@ public class SessionPoolTests
     /// <summary>Switches away from <paramref name="session"/>, then the cache pushes it out as it would to make room.</summary>
     private static async Task PushOutAsync(SessionPool pool, ClusterSession session)
     {
-        await pool.GetAsync(Context("elsewhere"), _ => Task.CompletedTask, CancellationToken.None);
+        await Switch(pool, Context("elsewhere"));
         pool.PushOut(session);
         await Until(() => pool.IsParked(session));
     }
@@ -110,7 +118,7 @@ public class SessionPoolTests
     }
 
     [Fact]
-    public void The_fingerprint_ignores_the_order_of_options_but_not_their_values()
+    public void The_fingerprint_ignores_the_order_of_options_but_not_their_values_or_the_order_of_values()
     {
         static ClusterContext With(params (string Key, string Value)[] options)
         {
@@ -124,7 +132,11 @@ public class SessionPoolTests
 
         var fingerprint = SessionPool.Fingerprint(With(("cert-thumbprint", "AB"), ("server-cert-thumbprint", "1"), ("server-cert-thumbprint", "2")));
 
-        Assert.Equal(fingerprint, SessionPool.Fingerprint(With(("server-cert-thumbprint", "2"), ("Server-Cert-Thumbprint", "1"), ("cert-thumbprint", "AB"))));
+        Assert.Equal(fingerprint, SessionPool.Fingerprint(With(("server-cert-thumbprint", "1"), ("Server-Cert-Thumbprint", "2"), ("cert-thumbprint", "AB"))));
+        // The last value is the one used, so reversed values are another context.
+        Assert.NotEqual(
+            fingerprint,
+            SessionPool.Fingerprint(With(("cert-thumbprint", "AB"), ("server-cert-thumbprint", "2"), ("server-cert-thumbprint", "1"))));
         Assert.NotEqual(
             fingerprint,
             SessionPool.Fingerprint(With(("cert-thumbprint", "AC"), ("server-cert-thumbprint", "1"), ("server-cert-thumbprint", "2"))));
@@ -338,7 +350,7 @@ public class SessionPoolTests
     public async Task An_operation_keeps_its_session_open_once_pushed_out_and_it_closes_once_the_operation_ends()
     {
         using var pool = Pool();
-        var dev = await pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None);
+        var dev = await Switch(pool, Context("dev"));
         var done = new TaskCompletionSource();
         var work = Follow(dev, done);
 
@@ -353,14 +365,14 @@ public class SessionPoolTests
     public async Task Switching_back_to_a_busy_session_pushed_out_gives_it_back()
     {
         using var pool = Pool();
-        var dev = await pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None);
+        var dev = await Switch(pool, Context("dev"));
         var work = Follow(dev, new TaskCompletionSource());
         await PushOutAsync(pool, dev);
 
         var connections = _gateway.Connections.Count;
         Assert.True(pool.IsKept(dev.Context));
 
-        var again = await pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None);
+        var again = await Switch(pool, Context("dev"));
 
         Assert.Same(dev, again);
         Assert.Equal(connections, _gateway.Connections.Count);
@@ -371,14 +383,26 @@ public class SessionPoolTests
     public async Task A_busy_session_evicted_is_not_given_back()
     {
         using var pool = Pool();
-        var dev = await pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None);
+        var dev = await Switch(pool, Context("dev"));
         Follow(dev, new TaskCompletionSource());
         await PushOutAsync(pool, dev);
 
         pool.Evict(dev);
 
         Assert.False(pool.IsKept(dev.Context));
-        Assert.NotSame(dev, await pool.GetAsync(Context("dev"), _ => Task.CompletedTask, CancellationToken.None));
+        Assert.NotSame(dev, await Switch(pool, Context("dev")));
+    }
+
+    [Fact]
+    public async Task A_session_closes_only_while_unleased_and_takes_no_lease_once_closing()
+    {
+        var dev = await Get("dev");
+
+        Assert.False(dev.TryClose());
+        await Get("prod");
+
+        Assert.True(dev.TryClose());
+        Assert.Throws<ObjectDisposedException>(() => dev.Lease());
     }
 
     [Fact]

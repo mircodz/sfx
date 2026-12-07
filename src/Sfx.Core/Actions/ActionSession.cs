@@ -71,6 +71,14 @@ public class ActionSession(ClusterSession cluster, ActionLog log)
     /// <summary>What's been read from the cluster, kept with the session so switching back finds it.</summary>
     public SessionCache Cache { get; } = new();
 
+    /// <summary>Shared by every page that lists them.</summary>
+    public Task<IReadOnlyList<NodeRow>> GetNodesAsync(CancellationToken cancellationToken) =>
+        Cache.GetAsync(Freshness.Live, nameof(NodeRow), Queries.GetNodesAsync, cancellationToken);
+
+    /// <summary>Shared by every page that lists them.</summary>
+    public Task<IReadOnlyList<ApplicationRow>> GetApplicationsAsync(CancellationToken cancellationToken) =>
+        Cache.GetAsync(Freshness.Live, nameof(ApplicationRow), Queries.GetApplicationsAsync, cancellationToken);
+
     /// <summary>Every node, application and service to search, kept while it's rebuilt in the background.</summary>
     public Task<IReadOnlyList<SearchHit>> GetSearchIndexAsync(CancellationToken cancellationToken) =>
         Cache.GetAsync(Freshness.Search, nameof(SearchHit), new ClusterOverview(Queries).GetSearchIndexAsync, cancellationToken);

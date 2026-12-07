@@ -34,6 +34,9 @@ public static class WebServer
     /// <summary>"1" on an answer with cached data that's being read again.</summary>
     public const string RefreshingHeader = "X-Sfx-Refreshing";
 
+    /// <summary>The current connection's newest notice (<see cref="UiSession.LatestNotice"/>), when it has one.</summary>
+    public const string NoticeHeader = "X-Sfx-Notice";
+
     /// <summary>How long the page the browser is opened on stays; the browser reads it at once.</summary>
     private static readonly TimeSpan LaunchPageLifetime = TimeSpan.FromSeconds(60);
 
@@ -73,7 +76,13 @@ public static class WebServer
             }
 
             // So a tab notices a switch made elsewhere (another tab) on its next poll.
-            context.Response.Headers[SessionHeader] = host.Current.Id;
+            var current = host.Current;
+            context.Response.Headers[SessionHeader] = current.Id;
+            // And one the connection has something to say, e.g. a sign-in code.
+            if (current.LatestNotice > 0)
+            {
+                context.Response.Headers[NoticeHeader] = current.LatestNotice.ToString(CultureInfo.InvariantCulture);
+            }
             var reads = CachedReads.Begin();
             context.Response.OnStarting(() => AddAge(context.Response.Headers, reads));
             try

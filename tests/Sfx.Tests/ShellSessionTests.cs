@@ -145,8 +145,12 @@ public sealed class ShellSessionTests : IDisposable
     private async Task<(Shell Shell, SessionPool Pool, ClusterSession Dev)> Pooled(StubGateway gateway, bool readOnly = false)
     {
         var pool = new SessionPool(new ClusterConnector([.. BuiltInAuth.Providers, gateway]));
-        Task<ClusterSession> Connect(string name) =>
-            pool.GetAsync(_store.Find(name)! with { ReadOnly = readOnly }, _ => Task.CompletedTask, CancellationToken.None);
+        async Task<ClusterSession> Connect(string name)
+        {
+            var session = await pool.GetAsync(_store.Find(name)! with { ReadOnly = readOnly }, _ => Task.CompletedTask, CancellationToken.None);
+            pool.Use(session);
+            return session;
+        }
         await Connect("prod");
         var dev = await Connect("dev");
         return (new Shell(_app, dev, pool, _store, TimeSpan.Zero, readOnly), pool, dev);
@@ -281,6 +285,7 @@ public sealed class ShellSessionTests : IDisposable
     {
         var pool = new SessionPool(new ClusterConnector([.. BuiltInAuth.Providers, gateway]));
         var dev = await pool.GetAsync(new ClusterContext("dev", "http://dev:19080", [], new AuthOptions()), _ => Task.CompletedTask, CancellationToken.None);
+        pool.Use(dev);
         return new TuiHarness((app, store) =>
         {
             store.Set(dev.Context);
@@ -363,23 +368,29 @@ public sealed class ShellSessionTests : IDisposable
     [Fact]
     public async Task Pages_of_a_connection_switched_away_from_are_read_again_only_once_switched_back()
     {
-        var (devCluster, prodCluster) = (Listing(), Listing());
+        var service = new StatefulServiceInfo("App~Svc", new ServiceName("fabric:/App/Svc"), "SvcType", serviceStatus: ServiceStatus.Active);
+        var (devCluster, prodCluster) = (Listing().Paged<ServiceInfo>("GetServiceInfoListAsync", service), Listing());
         var dev = Session("dev", devCluster);
         using var tui = Showing(dev);
-        int Reads(FakeCluster cluster, string method) => cluster.CallsTo(method).Count;
-        await tui.Ui(() => tui.Shell.Keymap.RunCommand("apps"));
-        await tui.Until(() => ((ResourceView<ApplicationRow>)tui.Shell.Pages[^1]).Table.Rows.Count > 0, "dev's applications");
-        var read = Reads(devCluster, "GetApplicationInfoListAsync");
+        // Services aren't cached, so each load asks the cluster.
+        int Reads(FakeCluster cluster) => cluster.CallsTo("GetServiceInfoListAsync").Count;
+        await tui.Ui(() => tui.Shell.Show([tui.Shell.Views.Services(App)], replace: true));
+        await tui.Until(() => ((ResourceView<ServiceRow>)tui.Shell.Pages[^1]).Table.Rows.Count > 0, "dev's services");
+        var read = Reads(devCluster);
 
-        await tui.Ui(() => tui.Shell.Use(Session("prod", prodCluster), power: false));
+        await tui.Ui(() =>
+        {
+            tui.Shell.Use(Session("prod", prodCluster), power: false);
+            tui.Shell.Show([tui.Shell.Views.Services(App)], replace: true);
+        });
         for (var refreshes = 1; refreshes <= 3; refreshes++)
         {
             await tui.Ui(() => tui.Shell.Keymap.RunCommand("refresh"));
-            await tui.Until(() => Reads(prodCluster, "GetNodeInfoListAsync") > refreshes, "prod's nodes read again");
+            await tui.Until(() => Reads(prodCluster) > refreshes, "prod's services read again");
         }
-        Assert.Equal(read, Reads(devCluster, "GetApplicationInfoListAsync"));
+        Assert.Equal(read, Reads(devCluster));
 
         await tui.Ui(() => tui.Shell.Use(dev, power: false));
-        await tui.Until(() => Reads(devCluster, "GetApplicationInfoListAsync") > read, "dev's applications read again");
+        await tui.Until(() => Reads(devCluster) > read, "dev's services read again");
     }
 }

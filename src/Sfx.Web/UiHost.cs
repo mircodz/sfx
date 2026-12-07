@@ -107,13 +107,14 @@ public sealed class UiHost
         }
     }
 
-    /// <summary>Switches to a saved context: at once if its connection is kept, else once connected.</summary>
+    /// <summary>Switches to a saved context, as the file says now: at once if its connection is kept, else once connected.</summary>
     public void Switch(string name)
     {
-        var saved = _store.Find(name) ?? throw SfxException.NotFound($"No context named '{name}'. Add it with 'sfx context add'.");
-        var resolved = Resolve(saved);
         lock (_lock)
         {
+            _store.Reload();
+            var saved = _store.Find(name) ?? throw SfxException.NotFound($"No context named '{name}'. Add it with 'sfx context add'.");
+            var resolved = Resolve(saved);
             if (_connecting is { Done: false, Error: null } busy)
             {
                 throw SfxException.Conflict($"Still connecting to {busy.Context}. Wait for it, then switch.");
@@ -125,12 +126,24 @@ public sealed class UiHost
         }
     }
 
+    /// <summary>
+    /// What sign-in says: shown by the switch while it connects; afterwards (a kept connection renewing its token), by
+    /// every tab, through the connection in use.
+    /// </summary>
     private Task Notify(Connecting connecting, string message)
     {
+        UiSession current;
         lock (_lock)
         {
-            connecting.Messages.Add(message);
+            if (_connecting == connecting && connecting is { Done: false, Error: null })
+            {
+                connecting.Messages.Add(message);
+                return Task.CompletedTask;
+            }
+            current = _current;
         }
+        var name = connecting.Context;
+        current.Notice(current.Context.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ? message : $"{name}: {message}", error: false);
         return Task.CompletedTask;
     }
 
@@ -156,7 +169,10 @@ public sealed class UiHost
         }
     }
 
-    /// <summary>The kept connection in use failed its check: says so as a failed switch does; switching to it again reconnects.</summary>
+    /// <summary>
+    /// The kept connection in use failed its check: says so as a failed switch does, and to every tab through the
+    /// connection; switching to it again reconnects.
+    /// </summary>
     private void OnLost(ClusterSession cluster, Exception ex)
     {
         lock (_lock)
@@ -165,13 +181,16 @@ public sealed class UiHost
             if (_current.Cluster == cluster && _connecting is not { Done: false, Error: null })
             {
                 var name = cluster.Context.Name;
-                _connecting = new Connecting(name) { Error = $"Lost {name}: {ClusterConnector.Describe(ex).TrimEnd('.')}. Switch to it again to reconnect." };
+                var error = $"Lost {name}: {ClusterConnector.Describe(ex).TrimEnd('.')}. Switch to it again to reconnect.";
+                _connecting = new Connecting(name) { Error = error };
+                _current.Notice(error, error: true);
             }
         }
     }
 
     internal void Use(UiSession session)
     {
+        _pool.Use(session.Cluster);
         lock (_lock)
         {
             _shown.TryAdd(_current.Id, _current.Context.Name);

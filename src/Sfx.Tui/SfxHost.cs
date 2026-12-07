@@ -111,6 +111,7 @@ public static class SfxHost
         {
             Console.WriteLine($"Connecting to {context.Name} ...");
             session = await pool.GetAsync(context, message => notify(message), CancellationToken.None);
+            pool.Use(session);
         }
         catch (Exception ex) when (ex is AuthConfigurationException or FormatException)
         {

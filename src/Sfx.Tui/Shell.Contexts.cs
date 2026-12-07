@@ -70,10 +70,19 @@ internal sealed partial class Shell
         return _readOnly ? resolved with { Context = resolved.Context with { ReadOnly = true, Power = false } } : resolved;
     }
 
-    /// <summary>Switches to a saved context, read-only if its folder or <c>--readonly</c> says so: at once if the pool kept its connection.</summary>
+    /// <summary>
+    /// Switches to a saved context, as the file says now, read-only if its folder or <c>--readonly</c> says so: at once if
+    /// the pool kept its connection.
+    /// </summary>
     private void Connect(ClusterContext saved)
     {
-        var context = Resolve(saved).Context;
+        _store.Reload();
+        if (_store.Find(saved.Name) is not { } now)
+        {
+            Warn($"no context named '{saved.Name}'");
+            return;
+        }
+        var context = Resolve(now).Context;
         _connecting?.Cancel();
         var connecting = _connecting = new CancellationTokenSource();
         var connect = _pool.GetAsync(context, NotifyAsync, connecting.Token);
@@ -137,6 +146,7 @@ internal sealed partial class Shell
     /// </summary>
     internal void Use(ClusterSession session, bool power)
     {
+        _pool.Use(session);
         if (_workspaces.TryGetValue(_session.Cluster, out var left))
         {
             left.Shown = Pages;

@@ -154,6 +154,7 @@ internal static class Api
             s.Color,
             services.RepairManager,
             services.FaultAnalysis,
+            s.Notices,
             await imageStore);
     }
 

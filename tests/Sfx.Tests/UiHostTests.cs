@@ -162,7 +162,12 @@ public class UiHostTests
     private static async Task<(UiHost Host, SessionPool Pool)> Pooled(StubGateway gateway, ContextStore store, int capacity = SessionPool.Capacity)
     {
         var pool = new SessionPool(new ClusterConnector([.. BuiltInAuth.Providers, gateway]), capacity: capacity);
-        Task<ClusterSession> Connect(string name) => pool.GetAsync(store.Resolve(store.Find(name)!).Context, _ => Task.CompletedTask, CancellationToken.None);
+        async Task<ClusterSession> Connect(string name)
+        {
+            var session = await pool.GetAsync(store.Resolve(store.Find(name)!).Context, _ => Task.CompletedTask, CancellationToken.None);
+            pool.Use(session);
+            return session;
+        }
         await Connect("prod-weu");
         var dev = await Connect("dev");
         return (new UiHost(dev, store, pool, new ActionLog(Path.Combine(Path.GetTempPath(), $"sfx-host-{Guid.NewGuid():N}.log")), "0.0.0"), pool);
