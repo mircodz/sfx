@@ -268,6 +268,10 @@ public class UiHostTests
         Assert.Equal("prod-weu", connecting?.Context);
         Assert.StartsWith("Lost prod-weu: ", connecting?.Error);
         Assert.EndsWith("Switch to it again to reconnect.", connecting?.Error);
+        // Also through the connection, which every page polls.
+        var notice = Assert.Single(host.Current.Notices);
+        Assert.Equal((connecting?.Error, true), (notice.Text, notice.Error));
+        Assert.Equal(notice.Id, host.Current.LatestNotice);
     }
 
     [Fact]

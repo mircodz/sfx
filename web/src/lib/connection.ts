@@ -19,6 +19,20 @@ export function observe(current: string | null) {
     for (const listener of listeners) listener();
 }
 
+let noticed = 0;
+
+/** With each answer's newest notice (e.g. a kept connection asking to sign in again): tells the listeners when it's new. */
+export function observeNotice(latest: number) {
+    if (!shown || latest <= noticed) return;
+    noticed = latest;
+    for (const listener of listeners) listener();
+}
+
+/** The tab has seen the notices up to `latest`. */
+export function seeNotices(latest: number) {
+    noticed = Math.max(noticed, latest);
+}
+
 export function onSwitch(listener: () => void) {
     listeners.add(listener);
     return () => {
@@ -60,7 +74,10 @@ export type Followed = { notice: string; overview: boolean };
 
 /** What a tab does once it shows `next` instead of `before`: nothing when its contexts page says so itself. */
 export function follow(before: { id: string; context: string }, next: { id: string; context: string }): Followed | undefined {
-    if (next.id === announcedHere || next.context === awaited) return undefined;
+    // An announcement covers only the next switch followed, so a later switch back to the same connection is announced.
+    const here = announcedHere;
+    announcedHere = undefined;
+    if (next.id === here || next.context === awaited) return undefined;
     const mine = asked === next.context;
     asked = undefined;
     if (before.context === next.context) return { notice: `Reconnected to ${next.context}${mine ? "" : " from another tab"}.`, overview: false };

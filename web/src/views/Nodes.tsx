@@ -52,8 +52,9 @@ export function Nodes() {
                         <PageHeader
                             title="Nodes"
                             summary={`${plural(all.length, "node")} · ${plural(new Set(all.map((n) => n.nodeType)).size, "node type")}`}
-                            onRefresh={nodes.reload}
-                            updated={nodes}
+                            // The Load tab offers its own.
+                            onRefresh={tab === "load" ? undefined : nodes.reload}
+                            updated={tab === "load" ? undefined : nodes}
                         />
                         <Tabs
                             value={tab}
